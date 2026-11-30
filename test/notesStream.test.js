@@ -369,3 +369,28 @@ test('AI failure → error event with a specific code; nothing saved; invalid id
   assert.equal(bad.status, 400);
   assert.equal(bad.json.code, 'INVALID_NODES');
 });
+
+test('progress: nodes with SAVED notes per exam × subject; failures not counted; same key never duplicates', async () => {
+  const get = async (user, path) => {
+    const res = await fetch(`${base}${path}`, { headers: { authorization: `Bearer ${tokens[user]}` } });
+    return { status: res.status, json: await res.json() };
+  };
+  const a = await get('a', '/notes/progress/rrb_group_d/general_science');
+  assert.equal(a.status, 200);
+  const mine = a.json.nodes.find((n) => n.nodeId === NODE);
+  assert.ok(mine && mine.latestNoteId && mine.notes >= 1, 'saved note is reported');
+  // A retry with the same request key returns the saved note: no second note.
+  const before = mine.notes;
+  await stream('a', req('progress-a-0001', { nodeId: 'gs.physics.sound' }));
+  await stream('a', req('progress-a-0001', { nodeId: 'gs.physics.sound' }));
+  const after = await get('a', '/notes/progress/rrb_group_d/general_science');
+  assert.equal(after.json.nodes.find((n) => n.nodeId === NODE).notes, before);
+  assert.equal(after.json.nodes.find((n) => n.nodeId === 'gs.physics.sound').notes, 1);
+  // Student c only had failed generations (gs.physics.light): nothing counted.
+  const c = await get('c', '/notes/progress/rrb_group_d/general_science');
+  assert.ok(!c.json.nodes.some((n) => n.nodeId === 'gs.physics.light'));
+  // Another exam / subject is separate; unknown subject → 404; login required.
+  assert.deepEqual((await get('a', '/notes/progress/rrb_group_d/reasoning')).json.nodes, []);
+  assert.equal((await get('a', '/notes/progress/rrb_group_d/nope')).status, 404);
+  assert.equal((await fetch(`${base}/notes/progress/rrb_group_d/general_science`)).status, 401);
+});

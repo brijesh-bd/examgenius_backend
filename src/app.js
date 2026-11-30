@@ -1212,6 +1212,21 @@ export function createApp({
     res.json(await notes.facets(req.user._id, category));
   });
 
+  // Declared before /notes/:id ("progress" is not a note id).
+  // Which syllabus nodes of one exam × subject this student has SAVED notes
+  // for (any language). Read-only; the app derives covered / total progress
+  // from the tree (a note on a parent covers its sub-tree).
+  api.get('/notes/progress/:examId/:subjectId', requireAuth, async (req, res) => {
+    const { exam, tree } = treeOf(req.params.examId, SubjectParam.parse(req.params.subjectId));
+    const ids = [...tree.nodes.keys()].filter((id) => tree.isApplicable(exam.id, id));
+    const stats = ids.length ? await notes.statsByTopic(req.user._id, exam.id, ids) : new Map();
+    res.json({
+      examId: exam.id,
+      subjectId: tree.subjectId,
+      nodes: [...stats].map(([nodeId, s]) => ({ nodeId, latestNoteId: s.latestId, notes: s.count })),
+    });
+  });
+
   // Declared before /notes/:id ("modes" is not a note id).
   // Learning modes and what each includes for a subject (app explanations).
   // Complete Exam Preparation is the default everywhere.
