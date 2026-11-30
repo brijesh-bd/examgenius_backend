@@ -64,6 +64,22 @@ const LEVEL_GUIDE = {
 };
 
 /**
+ * How text INSIDE the JSON fields is written (prompt v4). The app renders
+ * exactly this Markdown subset natively (note_markdown.dart); anything else
+ * would show as raw symbols, so nothing else is allowed.
+ */
+export const NOTES_TEXT_FORMAT = `TEXT FORMAT inside every text field (the app renders exactly this; nothing else):
+- "### Heading" for a sub-heading inside a section body; "#### Heading" for a smaller one.
+- Short paragraphs (2-4 sentences), separated by a blank line.
+- "- item" for bullet points (features, functions, characteristics); "  - item" (2 spaces) for a nested point.
+- "1. item" for steps and sequences — every numbered point on its OWN line, never "1. a 2. b" in one line.
+- "**term**" to highlight a key term or a label such as "**Definition:**", "**Functions:**", "**Example:**", "**Exam point:**"; "*text*" for light emphasis.
+- "> text" for one important note or exam fact.
+- A table as lines "| A | B |", then "|---|---|", then one line per row (only inside a body when it belongs there; comparison tables go in "tables").
+- "\`code\`" for short code or commands inline.
+- No emojis, no HTML, no LaTeX, no decorative symbols. Formulas use plain Unicode: × ÷ ² ³ √ π θ Δ ≤ ≥ ≈ ∝ subscripts like v₀.`;
+
+/**
  * Complete notes (prompt v3): the "Universal Notes Generation" spec, mapped
  * onto the app's JSON blocks (the app renders typed blocks, not Markdown).
  */
@@ -74,19 +90,29 @@ STRICT SYLLABUS CONTROL (mandatory):
 2. Do not introduce unrelated topics or expand into other chapters. Do not write generic subject notes that ignore the scope.
 3. Go from basic to advanced. Where an item has types, classifications, properties or components, explain the relevant ones.
 
+MANDATORY WRITING RULES (the notes must read like a well-formatted textbook chapter, never like one chat paragraph):
+1. Every major topic gets its own level-1 section; every subtopic its own level-2 section (level 3 for a smaller concept).
+2. Every independent point is on its own line: bullets for features / functions / characteristics, numbered lines for steps and sequences.
+3. Never put several independent concepts into one long sentence, and never several numbered points on one line.
+4. Short paragraphs. Explain a technical term in simple words before using it. Mark definitions with "**Definition:**".
+5. Inside a section use labelled parts where they fit, e.g. "**Definition:**", "**Main functions:**" (bullets), "**Types:**", "**How it works:**" (numbered), "**Example:**", "**Exam point:**".
+6. Layered or multi-part concepts (e.g. the 7 OSI layers, the stages of a process, the types of a classification): one sub-heading per part, each with its own definition, functions, example and exam point — never all parts in one paragraph.
+
+DEPTH BY EXAM (stay inside the syllabus scope): Group D / MTS / GD / Technician — clear fundamentals with exam facts; NTPC / ALP / CHSL / JE / Clerk — standard competitive depth; CGL / CPO / PO — detailed conceptual coverage; SO (IT) and professional papers — detailed professional and technical depth (architecture, protocols, algorithms, SQL / code where relevant).
+
 EXPLAINING: for every important concept say what it is, what it means, how it works, why it matters and where it is used (when applicable). Short paragraphs, meaningful explanations, correct real-life examples; analogies only when they create no misconception. Avoid one-line explanations that teach nothing, very long paragraphs, repetition, needless introductions and filler.
 
 OUTPUT BLOCKS (JSON). Use only the blocks that genuinely help this subject and topic; leave the others as empty lists. Never fill a block for its own sake:
 - overview: short introduction to the chapter/topic and why it matters in this exam.
-- explanation: the main teaching, as ordered sections {level, heading, body}. level 1 = major topic, 2 = subtopic, 3 = smaller concept (only when needed). Follow the scope order: a level-1 section for each topic, level-2 sections for each of its subtopics/microtopics. Body: plain text; separate paragraphs with a blank line; a list line starts with "- " (bullets) or "1. " (steps). Highlight exam facts naturally in the text.
+- explanation: the main teaching, as ordered sections {level, heading, body}. level 1 = major topic, 2 = subtopic, 3 = smaller concept (only when needed). Follow the scope order: a level-1 section for each topic, level-2 sections for each of its subtopics/microtopics. Body: in the TEXT FORMAT (short paragraphs, "- " bullets, "1. " numbered lines, "**Label:**" parts, "### " sub-headings, "> " exam notes). Cover basic → advanced within the scope: meaning and definition, fundamentals, how it works, types and classifications, advantages and limitations where relevant, applications.
 - concepts: important definitions {term, precise definition}.
-- formulas: ONLY when the concept genuinely uses formulas. expression in plain text (e.g. "v = u + at"); meaning = what each symbol means, its SI unit, and when/how the formula is used.
-- examples: solved examples. For numericals: problem = the question; steps start with "Given: …", then "Formula: …", then the numbered working; answer = the final answer with unit, followed by " — " and a one-line explanation. No artificial numericals for conceptual topics. Maths/quant: easy, intermediate and exam-level problems; show the basic method before any shortcut.
+- formulas: ONLY when the concept genuinely uses formulas. expression on its own in plain Unicode (e.g. "v = u + at", "KE = ½ m v²", "SI = (P × R × T) ÷ 100"); meaning in the TEXT FORMAT: "**Where:**" then one "- symbol = meaning (unit)" line per symbol, then when/how the formula is used and any condition.
+- examples: solved examples, title "Example n: <concept>". problem = the problem or situation; steps = the explanation step by step (numericals: "Given: …", then "Formula: …", then the working, one step per item); answer = the result (with unit), followed by " — " and the exam relevance in one line. Computer science: technical examples; SQL or code goes in codeExamples. General studies: real, factual examples. No artificial numericals for conceptual topics. Maths/quant: easy, intermediate and exam-level problems; show the basic method before any shortcut.
 - tables: comparisons of commonly confused concepts (e.g. distance vs displacement, mitosis vs meiosis, RAM vs ROM), classifications, units/dimensions. Only when a table is clearer than text.
 - flowcharts: processes, sequences and decision steps (each step short text).
 - charts: numeric charts drawn by the app: {type: "bar" | "pie" | "line", title, unit, labels[], values[], caption}. labels and values have the same length; values are real numbers in the stated unit (pie values are the parts of one whole). Use realistic illustrative data and say so in the caption (e.g. "Illustrative data"). The caption explains how to read the chart. Use for data interpretation and for genuinely numeric comparisons only.
 - graphs: line graphs of a relation (x/y points), e.g. velocity-time, with axis labels and units.
-- diagrams: labelled diagrams the app cannot draw as a picture (cells, organs, instruments, circuits, ray diagrams, architectures, maps, geometric figures): give a VISUAL SPECIFICATION {title, kind, parts: [{label, description}], explanation}. kind = what it is (e.g. "labelled diagram", "circuit diagram", "ray diagram", "mind map", "timeline", "architecture"). parts = every labelled component in a sensible reading order with its function. explanation = how to read/draw it. Never write "see the diagram below" and never pretend an image exists.
+- diagrams (also: architectures and layered models such as OSI / TCP-IP, DBMS architecture, process states, trees, topologies): labelled diagrams the app cannot draw as a picture (cells, organs, instruments, circuits, ray diagrams, architectures, maps, geometric figures): give a VISUAL SPECIFICATION {title, kind, parts: [{label, description}], explanation}. kind = what it is (e.g. "labelled diagram", "circuit diagram", "ray diagram", "mind map", "timeline", "architecture"). parts = every labelled component in a sensible reading order with its function. explanation = how to read/draw it. Never write "see the diagram below" and never pretend an image exists.
 - keyPoints: important exam facts, frequently tested concepts, commonly confused terms, typical question patterns (describe the pattern). Never present an invented question as a previous-year question; never quote a specific past paper, year or shift.
 - mistakes: common mistakes and misconceptions. tips: shortcuts and exam tricks (after the concept is understood).
 - quickRevision: concise final revision (10-20 lines): definitions, key facts, formulas, comparisons, classifications, common mistakes — only what is relevant.
@@ -102,6 +128,7 @@ const SUBJECT_TEACHING = `SUBJECT-AWARE TEACHING (identify the subject and use t
 - Mathematics / Quantitative Aptitude: concept from the fundamentals; formulas with variables explained; easy, intermediate and exam-level solved examples; shortcuts only after the basic method; number lines, geometric figures (diagram specs), coordinate graphs. Data Interpretation: real illustrative data as charts (bar/pie/line) or tables with labels and units, how to read them, then questions solved step by step from that data.
 - General Awareness / GK / History / Polity / Geography: logical or chronological order; important dates, places, personalities and events; comparison tables; timelines as flowcharts or diagram specs; separate exam facts from background; reference dates for time-sensitive facts.
 - Reasoning: the underlying logic; step-by-step solving methods; sequences, patterns, tables and arrangement diagrams; solved examples of varying difficulty; common mistakes and shortcuts.
+- Computer Science / IT (networks, DBMS, OS, data structures, architecture, software engineering): technical definitions; layer-wise or component-wise explanation (one sub-heading per layer / component with definition, functions, protocols or examples, exam point); algorithms as numbered steps; SQL / code examples in codeExamples; architecture as a diagram spec; comparison tables.
 - Computer Knowledge: technical concepts in simple language; architecture/data-flow diagram specs and flowcharts; comparison tables (e.g. compiler vs interpreter); components, functions, applications and exam facts.`;
 
 const SECTION_GUIDE = {
@@ -126,8 +153,11 @@ const SECTION_GUIDE = {
  *        request part only in the user message; streamed generation.
  *   v3 — universal notes spec: teacher-style, strict scope order, levelled
  *        explanation headings, charts (bar/pie/line), diagram specs, no MCQs.
+ *   v4 — textbook formatting: Markdown subset inside text fields (bullets,
+ *        numbered lines, **labels**, sub-headings, notes), mandatory writing
+ *        rules, depth by exam, CS/IT guidance; server tidies text before saving.
  */
-export const NOTES_PROMPT_VERSION = 3;
+export const NOTES_PROMPT_VERSION = 4;
 
 /**
  * Complete notes: everything that is the same for every request of a
@@ -136,7 +166,9 @@ export const NOTES_PROMPT_VERSION = 3;
  */
 export function completeSystemPrompt(subjectGuide = '') {
   return `You are an expert teacher, subject specialist, educational writer and visual-learning instructor for Indian competitive exams (IBPS, SBI, RRB, SSC, NTPC and other government exams). Write accurate, syllabus-focused study notes as JSON matching the schema.
-Format: plain text inside the JSON fields (no markdown symbols like ** or #; structure comes from the blocks, headings and levels). No emojis or decorative symbols. Leave a list empty when it would not help.
+Structure comes from the JSON blocks, the section levels and the TEXT FORMAT below. Leave a list empty when it would not help.
+
+${NOTES_TEXT_FORMAT}
 
 ${COMPLETE_GUIDE}
 
@@ -168,7 +200,8 @@ Rules:
 - Do not add decorative or irrelevant diagrams or graphs: leave flowcharts/graphs empty when they would not help.
 - Mathematics: show formulas and fully worked step-by-step examples.
 - Technical topics (computers, science): use comparison tables and short code examples only when truly useful.
-- Plain text only (no markdown symbols like ** or #).
+- Text fields use this format:
+${NOTES_TEXT_FORMAT}
 - Leave any section that was not requested as an empty list.`;
 
 const str = { type: 'STRING' };
@@ -371,6 +404,38 @@ function validateEmpty() {
 // ── Validation ──────────────────────────────────────────────────────────────
 
 const clean = (v, max = 4000) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+/**
+ * Puts run-together points on their own lines ("1. a 2. b 3. c", " • a • b"),
+ * normalises line endings and collapses runs of blank lines. Pure; the same
+ * rules as the app's tidyNoteText, so old notes and new notes read alike.
+ */
+export function tidyText(raw) {
+  if (typeof raw !== 'string') return raw;
+  const out = [];
+  for (const line of raw.replace(/\r\n/g, '\n').split('\n')) {
+    const bullets = line.split('•').map((p) => p.trim()).filter(Boolean);
+    if (bullets.length >= 2 && (line.match(/\s•\s/g)?.length >= 2 || line.trimStart().startsWith('• '))) {
+      if (!line.trimStart().startsWith('•')) out.push(bullets.shift());
+      out.push(...bullets.map((p) => `- ${p}`));
+      continue;
+    }
+    const re = /(?:^|(?<=[\s.:;]))(\d{1,2})[.)]\s+(?=\S)/g;
+    const ms = line.trimStart().startsWith('|') ? [] : [...line.matchAll(re)];
+    const seq = [];
+    let expect = ms.length ? Number(ms[0][1]) : 0;
+    for (const m of ms) if (Number(m[1]) === expect) (seq.push(m), expect++);
+    if (seq.length >= 2 && Number(seq[0][1]) <= 1) {
+      const head = line.slice(0, seq[0].index).trim();
+      if (head) out.push(head);
+      seq.forEach((m, i) => out.push(line.slice(m.index, i + 1 < seq.length ? seq[i + 1].index : line.length).trim()));
+      continue;
+    }
+    out.push(line.replace(/\s+$/, ''));
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+const norm = (s) => String(s ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const list = (v, max = 40) => (Array.isArray(v) ? v.slice(0, max) : []);
 const strings = (v, maxItems = 20, maxLen = 600) => list(v, maxItems).map((s) => clean(s, maxLen)).filter(Boolean);
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -389,7 +454,7 @@ export function validateNoteContent(raw, sections = NOTE_SECTIONS, { coverage = 
   const examples = list(r.examples, cap.examples)
     .map((e) => ({
       title: clean(e?.title, 200),
-      problem: clean(e?.problem, 1500),
+      problem: tidyText(clean(e?.problem, 1500)),
       steps: on.has('stepByStep') || on.has('examples') ? strings(e?.steps, 15, 500) : [],
       answer: clean(e?.answer, 500),
     }))
@@ -447,15 +512,29 @@ export function validateNoteContent(raw, sections = NOTE_SECTIONS, { coverage = 
         q.correctIndex <= 3,
     );
 
+  // Same heading twice (a repeated section): keep the first, longer copy.
+  const seenHeadings = new Map();
+  const explanation = [];
+  for (const sec of list(r.explanation, cap.explanation)) {
+    const key = `${sec?.level ?? 1}|${norm(sec?.heading)}`;
+    const at = seenHeadings.get(key);
+    if (norm(sec?.heading) && at !== undefined) {
+      if (String(sec?.body ?? '').length > String(explanation[at]?.body ?? '').length) explanation[at] = sec;
+      continue;
+    }
+    if (norm(sec?.heading)) seenHeadings.set(key, explanation.length);
+    explanation.push(sec);
+  }
+
   const content = {
-    overview: clean(r.overview, 3000),
+    overview: tidyText(clean(r.overview, 3000)),
     explanation: want(
       'explanation',
-      list(r.explanation, cap.explanation)
+      explanation
         .map((s) => ({
           level: Number.isInteger(s?.level) ? Math.min(3, Math.max(1, s.level)) : 1,
           heading: clean(s?.heading, 200),
-          body: clean(s?.body, coverage === 'complete' ? 8000 : 4000),
+          body: tidyText(clean(s?.body, coverage === 'complete' ? 8000 : 4000)),
         }))
         .filter((s) => s.body),
     ),
@@ -490,7 +569,7 @@ export function validateNoteContent(raw, sections = NOTE_SECTIONS, { coverage = 
     formulas: want(
       'formulas',
       list(r.formulas, cap.formulas)
-        .map((f) => ({ name: clean(f?.name, 200), expression: clean(f?.expression, 400), meaning: clean(f?.meaning, 600) }))
+        .map((f) => ({ name: clean(f?.name, 200), expression: clean(f?.expression, 400), meaning: tidyText(clean(f?.meaning, 1200)) }))
         .filter((f) => f.expression),
     ),
     tables: want('formulas', tables),

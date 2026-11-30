@@ -1,3 +1,4 @@
+import { NOTES_TEXT_FORMAT } from './notesGenerator.js';
 import { GenerationError, AiServiceError } from './questionGenerator.js';
 import { GeminiJsonClient, isLiteModel } from './geminiClient.js';
 import { RESPONSE_SCHEMA, validateNoteContent } from './notesGenerator.js';
@@ -15,7 +16,7 @@ import { checkCoverage, manifestPrompt } from './coverage.js';
  *        (objectives, related concepts, further learning, SQL with output,
  *        derivations, practice exercises, self-reported concept coverage).
  */
-export const SECTION_PROMPT_VERSION = 2;
+export const SECTION_PROMPT_VERSION = 3;
 
 /** Shape of the stored section content (part of the cache identity later). */
 export const SECTION_SCHEMA_VERSION = 2;
@@ -356,7 +357,8 @@ Rules:
 - Accuracy first. Never invent facts, dates, names, numbers, outputs or sources. Mark disputed interpretations with "Debated:".
 - Cover the requested section completely at the requested depth; never skip listed concepts.
 - Original explanations only; never reproduce textbook passages.
-- Plain text (no markdown symbols like ** or #).`;
+- Text fields use this format:
+${NOTES_TEXT_FORMAT}`;
 
 export function createSectionGenerator(aiConfig, { fetchImpl = fetch, log = console } = {}) {
   if (!aiConfig.geminiApiKey) {

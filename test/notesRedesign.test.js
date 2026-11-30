@@ -15,7 +15,7 @@ import { LearningProgressStore } from '../src/services/learningProgressStore.js'
 import { SectionCache } from '../src/services/sectionCache.js';
 import { SectionJobs } from '../src/services/sectionJobs.js';
 import { NotesQuota } from '../src/services/notesQuota.js';
-import { NOTE_SECTIONS, buildNotesPrompt, validateNoteContent } from '../src/services/notesGenerator.js';
+import { NOTE_SECTIONS, NOTES_TEXT_FORMAT, buildNotesPrompt, completeSystemPrompt, tidyText, validateNoteContent } from '../src/services/notesGenerator.js';
 import { TopicSummaryStore, checkSummary } from '../src/services/topicSummary.js';
 import { AiServiceError, GenerationError } from '../src/services/questionGenerator.js';
 import { templateFor } from '../src/data/contentTemplates.js';
@@ -265,4 +265,40 @@ test('complete notes v3: heading levels, charts and diagram specs are validated'
   assert.deepEqual(c.charts.map((x) => x.title), ['Sales', 'Share', 'Unknown type → bar']);
   assert.equal(c.charts[2].type, 'bar');
   assert.deepEqual(c.diagrams.map((d) => d.title), ['Human eye']);
+});
+
+test('notes v4: run-together points split onto lines; decimals, years and tables untouched', () => {
+  assert.equal(tidyText('Layers: 1. Application 2. Presentation 3. Session'), 'Layers:\n1. Application\n2. Presentation\n3. Session');
+  assert.equal(tidyText('Protocols • HTTP • FTP • DNS'), 'Protocols\n- HTTP\n- FTP\n- DNS');
+  assert.equal(tidyText('g = 9.8 m/s² and version 2.0 (1984).'), 'g = 9.8 m/s² and version 2.0 (1984).');
+  assert.equal(tidyText('| 1. a | 2. b |'), '| 1. a | 2. b |');
+  assert.equal(tidyText('a\r\n\r\n\r\n\r\nb'), 'a\n\nb');
+  // Already well-formatted text is unchanged.
+  const good = '### Application Layer\n\n**Definition:** Provides services.\n\n- HTTP\n- FTP\n\n1. Step one\n2. Step two';
+  assert.equal(tidyText(good), good);
+});
+
+test('notes v4: repeated sections dropped (longer copy kept); text tidied before saving', () => {
+  const c = validateNoteContent({
+    ...fullContent(),
+    explanation: [
+      { level: 1, heading: 'OSI Model', body: 'Short.' },
+      { level: 1, heading: 'osi model', body: 'A much longer explanation: 1. Application 2. Presentation' },
+      { level: 2, heading: 'Application Layer', body },
+      { level: 2, heading: 'Presentation Layer', body },
+      { level: 2, heading: 'Session Layer', body },
+    ],
+  }, NOTE_SECTIONS, { coverage: 'complete' });
+  assert.deepEqual(c.explanation.map((e) => e.heading), ['osi model', 'Application Layer', 'Presentation Layer', 'Session Layer']);
+  assert.equal(c.explanation[0].body, 'A much longer explanation:\n1. Application\n2. Presentation');
+});
+
+test('notes v4 prompt: textbook rules, Markdown subset, depth by exam, CS/IT guidance', () => {
+  const sys = completeSystemPrompt('GUIDE');
+  for (const s of ['MANDATORY WRITING RULES', 'every numbered point on its OWN line', '**Definition:**', 'DEPTH BY EXAM', 'Computer Science / IT', 'OSI']) {
+    assert.ok(sys.includes(s), s);
+  }
+  assert.ok(sys.includes(NOTES_TEXT_FORMAT));
+  assert.ok(!sys.includes('no markdown symbols'), 'the old plain-text rule is gone');
+  assert.ok(NOTES_TEXT_FORMAT.includes('No emojis, no HTML, no LaTeX'));
 });
