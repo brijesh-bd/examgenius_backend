@@ -37,7 +37,10 @@ const fullContent = (n = 6) => ({
 test('complete notes: thin or cut-down answers are rejected, standard notes unchanged', () => {
   assert.ok(validateNoteContent(fullContent(), NOTE_SECTIONS, { coverage: 'complete' }));
   assert.throws(() => validateNoteContent(fullContent(2), NOTE_SECTIONS, { coverage: 'complete' }), GenerationError);
-  assert.throws(() => validateNoteContent({ ...fullContent(), mcqs: [] }, NOTE_SECTIONS, { coverage: 'complete' }), GenerationError);
+  // Prompt v3: complete notes carry no MCQs (practice is generated separately).
+  assert.deepEqual(validateNoteContent({ ...fullContent(), mcqs: [] }, NOTE_SECTIONS, { coverage: 'complete' }).mcqs, []);
+  assert.deepEqual(validateNoteContent(fullContent(), NOTE_SECTIONS, { coverage: 'complete' }).mcqs, [], 'MCQs dropped from complete notes');
+  assert.equal(validateNoteContent(fullContent(), NOTE_SECTIONS).mcqs.length, 8, 'standard notes keep MCQs');
   assert.ok(validateNoteContent(fullContent(2), NOTE_SECTIONS), 'standard has no floor');
   // Complete keeps more material than standard.
   const many = { ...fullContent(16), examples: Array.from({ length: 10 }, () => fullContent().examples[0]) };
@@ -53,10 +56,11 @@ test('complete prompt: syllabus scope, subject guide, no difficulty level; scien
     language: 'hi', level: 'exam', sections: NOTE_SECTIONS, coverage: 'complete',
     subjectGuide: 'GENERAL SCIENCE guide', scope: '- Work\n  - Positive work\n  - Zero work',
   });
-  assert.ok(p.includes('- Zero work') && p.includes('GENERAL SCIENCE guide') && p.includes('Cover EVERY subtopic'));
+  assert.ok(p.includes('- Zero work') && p.includes('GENERAL SCIENCE guide') && p.includes('Cover EVERY item'));
   assert.ok(!p.includes('Level:'), 'no difficulty level');
   assert.ok(p.includes('कार्य (Work)'), 'Hindi keeps English technical terms');
-  assert.ok(p.includes('never quote or invent a specific past question'));
+  assert.ok(p.includes('Never present an invented question as a previous-year question'));
+  assert.ok(p.includes('mcqs: ALWAYS an empty list'));
   assert.equal(templateFor('general_awareness', 'ga.general_science.physics').id, 'science');
   assert.equal(templateFor('general_awareness', 'ga.history').id, 'history_gk');
 });
@@ -239,4 +243,26 @@ test('a retry while the first request is still generating joins it: one AI call,
   } finally {
     delete fakeNotes.generate;
   }
+});
+
+test('complete notes v3: heading levels, charts and diagram specs are validated', () => {
+  const c = validateNoteContent({
+    ...fullContent(),
+    explanation: [{ level: 1, heading: 'Motion', body }, { level: 2, heading: 'Speed', body }, { level: 9, heading: 'x', body }, { heading: 'old', body }, { level: 3, heading: 'y', body }],
+    charts: [
+      { type: 'bar', title: 'Sales', unit: 'units', labels: ['A', 'B', 'C'], values: [10, 20, 15], caption: 'Illustrative data' },
+      { type: 'pie', title: 'Share', unit: '%', labels: ['A', 'B'], values: [60, 40], caption: '' },
+      { type: 'donut', title: 'Unknown type → bar', unit: '', labels: ['A', 'B'], values: [1, 2], caption: '' },
+      { type: 'bar', title: 'Mismatch', unit: '', labels: ['A', 'B'], values: [1], caption: '' },
+      { type: 'pie', title: 'Negative', unit: '', labels: ['A', 'B'], values: [-1, 2], caption: '' },
+    ],
+    diagrams: [
+      { title: 'Human eye', kind: 'labelled diagram', parts: [{ label: 'Cornea', description: 'refracts light' }, { label: 'Retina', description: 'forms image' }], explanation: 'Front to back.' },
+      { title: 'One part only', kind: 'x', parts: [{ label: 'a', description: '' }], explanation: '' },
+    ],
+  }, NOTE_SECTIONS, { coverage: 'complete' });
+  assert.deepEqual(c.explanation.map((e) => e.level), [1, 2, 3, 1, 3]);
+  assert.deepEqual(c.charts.map((x) => x.title), ['Sales', 'Share', 'Unknown type → bar']);
+  assert.equal(c.charts[2].type, 'bar');
+  assert.deepEqual(c.diagrams.map((d) => d.title), ['Human eye']);
 });

@@ -31,6 +31,8 @@ import { BANK_SCHEMES, SSC_SCHEMES, bankExamPattern, examTreeSubjects, syllabusF
 
 /** Bump when a syllabus tree changes in a way clients should refetch. */
 const SYLLABUS_TREES_VERSION = 2;
+/** Per-tree content version (a tree bumps its own `version` when its nodes change), so only that subject's shared notes cache is refreshed. */
+const treeVersion = (tree) => tree.version ?? SYLLABUS_TREES_VERSION;
 
 const mobile = z.string().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit Indian mobile number');
 const identifier = z
@@ -219,7 +221,7 @@ export function createApp({
     examName: exam.name,
     subjectId: tree.subjectId,
     syllabusId: tree.syllabusId,
-    syllabusVersion: SYLLABUS_TREES_VERSION,
+    syllabusVersion: treeVersion(tree),
     difficulty: tree.difficulty(exam.id),
     hasOfficial: [...tree.nodes.keys()].some((id) => tree.status(exam.id, id) === 'official'),
   });
@@ -972,16 +974,28 @@ export function createApp({
    * an overview). Same node ids as practice; nothing is kept in a second tree.
    */
   /** The selected node's syllabus sub-tree as indented lines (the AI's scope). */
-  function subtreeText(tree, examId, nodeId, maxLines = 120) {
-    const lines = [];
-    const walk = (id, depth) => {
-      if (lines.length >= maxLines) return;
-      const n = tree.getNode(id);
-      lines.push(`${'  '.repeat(depth)}- ${n.titleEn}`);
-      for (const c of tree.childIds(examId, id)) walk(c, depth + 1);
+  // Never cut the tree off part-way (that silently dropped the last topics of
+  // big chapters): when the full tree is too long, list fewer levels and give
+  // the number of items below each cut-off node instead.
+  function subtreeText(tree, examId, nodeId, maxLines = 240) {
+    const render = (maxDepth) => {
+      const lines = [];
+      const walk = (id, depth) => {
+        const n = tree.getNode(id);
+        const kids = tree.childIds(examId, id);
+        const hidden = depth === maxDepth && kids.length ? tree.leafIds(examId, id) : [];
+        const more = hidden.length ? ` (${hidden.length} items: ${hidden.map((l) => tree.getNode(l).titleEn).join('; ')})` : '';
+        lines.push(`${'  '.repeat(depth)}- ${n.titleEn}${more}`);
+        if (depth < maxDepth) for (const c of kids) walk(c, depth + 1);
+      };
+      walk(nodeId, 0);
+      return lines;
     };
-    walk(nodeId, 0);
-    return lines.join('\n');
+    for (let d = 4; d >= 1; d--) {
+      const lines = render(d);
+      if (lines.length <= maxLines || d === 1) return lines.join('\n');
+    }
+    return '';
   }
 
   /**
@@ -1006,7 +1020,7 @@ export function createApp({
       const at = siblings.indexOf(node.nodeId);
       return {
         targetId: node.nodeId,
-        syllabusVersion: SYLLABUS_TREES_VERSION,
+        syllabusVersion: treeVersion(tree),
         subject: { id: tree.subjectId, name: subjectName },
         topic: { id: node.nodeId, name: path.map(title).join(' › ') },
         parentTopic: path.length > 1 ? { id: chapter.nodeId, name: title(chapter) } : null,
@@ -1019,7 +1033,7 @@ export function createApp({
         scope: subtreeText(tree, exam.id, node.nodeId),
         subjectGuide: templateFor(tree.subjectId, node.nodeId).guide,
         nextTopics: siblings.slice(at + 1, at + 4).map((id) => ({ id, name: title(tree.getNode(id)) })),
-        extra: { syllabusNodeId: node.nodeId, syllabusId: tree.syllabusId, syllabusPath: path.map((p) => p.nodeId), syllabusVersion: SYLLABUS_TREES_VERSION },
+        extra: { syllabusNodeId: node.nodeId, syllabusId: tree.syllabusId, syllabusPath: path.map((p) => p.nodeId), syllabusVersion: treeVersion(tree) },
       };
     }
     if (!body.topicId) throw httpError(400, 'Select a topic');
@@ -1109,7 +1123,7 @@ export function createApp({
       sections,
       content: checked,
       model,
-      extra: { syllabusNodeId: node.nodeId, syllabusId: tree.syllabusId, syllabusPath: path.map((p) => p.nodeId), syllabusVersion: SYLLABUS_TREES_VERSION, coverage: body.coverage },
+      extra: { syllabusNodeId: node.nodeId, syllabusId: tree.syllabusId, syllabusPath: path.map((p) => p.nodeId), syllabusVersion: treeVersion(tree), coverage: body.coverage },
     });
     if (created) await notesQuota.record(req.user._id, { topicId: node.nodeId });
     res.status(201).json(toPublicNote(note));

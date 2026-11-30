@@ -18,7 +18,7 @@ import { SectionJobs } from '../src/services/sectionJobs.js';
 import { NotesQuota } from '../src/services/notesQuota.js';
 import { NotesCache } from '../src/services/notesCache.js';
 import { NOTE_SECTIONS, NOTES_PROMPT_VERSION, completeSystemPrompt, completeUserPrompt, previewNoteContent, validateNoteContent } from '../src/services/notesGenerator.js';
-import { GeminiJsonClient, streamJson } from '../src/services/geminiClient.js';
+import { GeminiJsonClient, resetModelQuota, streamJson } from '../src/services/geminiClient.js';
 import { parsePartialJson } from '../src/services/partialJson.js';
 import { AiServiceError, GenerationError } from '../src/services/questionGenerator.js';
 
@@ -50,10 +50,10 @@ test('partial JSON: every prefix of a real answer is readable; preview keeps wel
 test('prompt: static system prefix per subject; request-specific part only in the user message', () => {
   const sys = completeSystemPrompt('GENERAL SCIENCE guide');
   assert.equal(sys, completeSystemPrompt('GENERAL SCIENCE guide'), 'identical prefix → cacheable');
-  assert.ok(sys.includes('Cover EVERY subtopic') && sys.includes('GENERAL SCIENCE guide'));
+  assert.ok(sys.includes('Cover EVERY item') && sys.includes('GENERAL SCIENCE guide'));
   const user = completeUserPrompt({ exam: { name: 'RRB Group D' }, subject: { name: 'GS' }, topic: { name: 'Work' }, language: 'hi', scope: '- Work\n  - Zero work' });
   assert.ok(user.includes('- Zero work') && user.includes('कार्य (Work)'));
-  assert.ok(!user.includes('Cover EVERY subtopic'), 'guide is not repeated per request');
+  assert.ok(!user.includes('Cover EVERY item'), 'guide is not repeated per request');
   assert.ok(!sys.includes('RRB Group D'), 'no request data in the cached prefix');
 });
 
@@ -63,7 +63,7 @@ test('cache key changes with language, syllabus version and prompt version', () 
   assert.notEqual(k(), k({ language: 'hi' }));
   assert.notEqual(k(), k({ syllabusVersion: 2 }));
   assert.notEqual(k(), k({ examId: 'rrb_alp' }));
-  assert.equal(NOTES_PROMPT_VERSION, 2);
+  assert.equal(NOTES_PROMPT_VERSION, 3);
 });
 
 // ── Gemini stream client ─────────────────────────────────────────────────────
@@ -123,10 +123,25 @@ test('stream client: CRLF-separated events (as Gemini sends them) are read', asy
 
 test('stream client: fallback only BEFORE output; interrupted / cut-off output is final (no second paid call)', async () => {
   const text = JSON.stringify(fullContent());
-  // Overloaded before any output → next model.
+  // Overloaded before any output → the same model is retried after a wait…
   let x = client([overloaded(), sseResponse(textChunks(text))]);
-  assert.equal((await streamJson(x.c, { models: ['m1', 'm2'], label: 't', systemPrompt: '', prompt: '', schema: {} })).model, 'm2');
-  assert.deepEqual(x.seen, ['m1', 'm2']);
+  assert.equal((await streamJson(x.c, { models: ['m1', 'm2'], label: 't', systemPrompt: '', prompt: '', schema: {}, overloadRetriesMs: [0] })).model, 'm1');
+  assert.deepEqual(x.seen, ['m1', 'm1']);
+  // …and once its retries are used up, the next model.
+  x = client([overloaded(), overloaded(), sseResponse(textChunks(text))]);
+  assert.equal((await streamJson(x.c, { models: ['m1', 'm2'], label: 't', systemPrompt: '', prompt: '', schema: {}, overloadRetriesMs: [0] })).model, 'm2');
+  assert.deepEqual(x.seen, ['m1', 'm1', 'm2']);
+  // Every model overloaded every time → the overload error, after bounded tries.
+  x = client([overloaded(), overloaded(), overloaded(), overloaded()]);
+  const busy = await streamJson(x.c, { models: ['m1', 'm2'], label: 't', systemPrompt: '', prompt: '', schema: {}, overloadRetriesMs: [0] }).catch((e) => e);
+  assert.ok(busy instanceof AiServiceError && busy.transient);
+  assert.equal(x.seen.length, 4);
+  // Busy model, then a model out of daily quota → report busy, not "limit reached".
+  const quota = () => new Response(JSON.stringify({ error: { status: 'RESOURCE_EXHAUSTED', message: 'quota', details: [{ violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', quotaDimensions: { model: 'm2' } }] }] } }), { status: 429 });
+  x = client([overloaded(), overloaded(), quota()]);
+  const mixed = await streamJson(x.c, { models: ['m1', 'm2'], label: 't', systemPrompt: '', prompt: '', schema: {}, overloadRetriesMs: [0] }).catch((e) => e);
+  assert.ok(mixed.transient && !mixed.quotaExhausted, 'busy, not quota');
+  resetModelQuota();
   // Broken after output started → AI_INTERRUPTED-type error, m2 never called.
   x = client([sseResponse(textChunks(text), { breakAfter: 2 }), sseResponse(textChunks(text))]);
   const err = await streamJson(x.c, { models: ['m1', 'm2'], label: 't', systemPrompt: '', prompt: '', schema: {} }).catch((e) => e);

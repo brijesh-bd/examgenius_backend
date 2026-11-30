@@ -8,7 +8,10 @@ import { AiServiceError, GenerationError } from './questionGenerator.js';
  *    metric, model and retry delay, then the request fails at once — no
  *    retry and no switch to another model (the student retries later).
  *  - Transient (500/502/503/504, timeout, network): retried ONCE on the same
- *    model after a short backoff, then the next model (logged).
+ *    model after a short backoff (streamed notes: twice, 4 s then 10 s), then
+ *    the next model (logged).
+ *  - A model whose per-model daily quota is used up is remembered until
+ *    Gemini's retryDelay and tried last, not first.
  *  - Model not found (404): no retry; the next model is tried.
  *  - Permanent (400 bad request, 401/403 key/permission): no retry, no
  *    fallback — the request fails immediately (retrying cannot help).
@@ -19,6 +22,23 @@ import { AiServiceError, GenerationError } from './questionGenerator.js';
  */
 
 const TRANSIENT = new Set([500, 502, 503, 504]);
+
+/**
+ * Models whose per-model quota (e.g. free tier: N requests/day/model) is used
+ * up, until Gemini's retryDelay passes. Such a model is tried LAST instead of
+ * first, so every request no longer starts with a sure failure.
+ */
+const quotaCooldown = new Map(); // model → epoch ms when it may work again
+export function noteModelQuota(model, err, now = Date.now()) {
+  if (!err?.quotaExhausted || !isPerModelQuota(err.quota)) return;
+  const secs = err.retryAfterSeconds ?? 3600;
+  quotaCooldown.set(model, now + Math.min(secs, 26 * 3600) * 1000);
+}
+export function orderByQuota(models, now = Date.now()) {
+  const ok = (m) => (quotaCooldown.get(m) ?? 0) <= now;
+  return [...models.filter(ok), ...models.filter((m) => !ok(m))];
+}
+export const resetModelQuota = () => quotaCooldown.clear();
 
 /** Flash-Lite is not allowed for study notes (too shallow). */
 export const isLiteModel = (m) => /lite/i.test(m);
@@ -40,7 +60,7 @@ export class GeminiJsonClient {
   async generate({ models, label, systemPrompt, prompt, schema, temperature = 0.4, maxOutputTokens, validate }) {
     let lastError = null;
     const failed = [];
-    for (const model of models) {
+    for (const model of orderByQuota(models)) {
       for (let attempt = 1; attempt <= 2; attempt++) {
         try {
           const { json, usage } = await this.#call({ model, systemPrompt, prompt, schema, temperature, maxOutputTokens });
@@ -59,6 +79,7 @@ export class GeminiJsonClient {
           this.log.warn?.(`[${label}] ${reason}`);
           if (err.permanent) throw err; // bad key / bad request: stop now
           if (err.quotaExhausted) {
+            noteModelQuota(model, err);
             // A per-MODEL limit (e.g. free-tier requests per day per model):
             // the next model has its own allowance, so try it (no retry of
             // this one). A project-wide limit: switching would only burn more.
@@ -149,10 +170,19 @@ function httpFailure(status, body, model, log) {
  * the first chunk: once output has started, a failure is final — never a
  * silent second paid generation. Resolves to { json, model, usage, ttfbMs, aiMs }.
  */
-export async function streamJson(client, { models, label, systemPrompt, prompt, schema, temperature = 0.4, maxOutputTokens, validate, onText = () => {} }) {
+export async function streamJson(client, { models, label, systemPrompt, prompt, schema, temperature = 0.4, maxOutputTokens, validate, onText = () => {}, overloadRetriesMs }) {
   let lastError = null;
   const failed = [];
-  for (const model of models) {
+  // Overloaded (503) / network errors before any output: wait and retry the
+  // same model (nothing was generated, so nothing is paid twice).
+  const waits = overloadRetriesMs ?? client.overloadRetriesMs ?? [4000, 10000];
+  const order = orderByQuota(models);
+  // A model that was only BUSY can still answer soon; report that rather than
+  // another model's used-up quota ("limit reached" would be misleading).
+  let lastBusy = null;
+  if (order[0] !== models[0]) client.log.warn?.(`[${label}] ${models[0]} quota used up earlier — trying ${order[0]} first`);
+  for (const model of order) {
+   for (let attempt = 0; ; attempt++) {
     const started = Date.now();
     let text = '';
     let usage = null;
@@ -229,11 +259,21 @@ export async function streamJson(client, { models, label, systemPrompt, prompt, 
       // Output already reached the student, or a content/validation problem: stop.
       if (text.length > 0 || err instanceof GenerationError && !err.empty) throw err;
       if (err.permanent) throw err;
-      if (err.quotaExhausted && !(isPerModelQuota(err.quota) && model !== models.at(-1))) throw err;
-      // Nothing was produced: the next model may answer (one attempt each, no blind retries).
+      noteModelQuota(model, err);
+      if (err.transient) lastBusy = err;
+      if (err.quotaExhausted && !(isPerModelQuota(err.quota) && model !== order.at(-1))) throw lastBusy ?? err;
+      if (err.transient && attempt < waits.length) {
+        const ms = waits[attempt] + Math.floor(Math.random() * 1000);
+        client.log.warn?.(`[${label}] ${model} busy — retry ${attempt + 1}/${waits.length} in ${ms}ms`);
+        await client.sleep(ms);
+        continue;
+      }
+      // Nothing was produced: the next model may answer.
     } finally {
       clearTimeout(timer);
     }
+    break;
+   }
   }
   throw lastError instanceof AiServiceError || lastError instanceof GenerationError
     ? lastError

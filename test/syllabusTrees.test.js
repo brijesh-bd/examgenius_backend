@@ -161,3 +161,35 @@ test('GET Station Master tree carries official status', async () => {
   assert.ok(t.body.nodes.every((n) => n.status === 'official'));
   assert.equal((await get('/syllabus/rrb_station_master/sm_logical/nodes/sml.logical_reasoning/children')).status, 200);
 });
+
+test('General Science v3: deep hierarchy, old ids kept, served in full at every level', async () => {
+  const gs = syllabusFor('rrb_group_d', 'general_science');
+  assert.equal(gs.version, 3);
+  const c = gs.counts('rrb_group_d');
+  assert.ok(c.topics >= 35 && c.subtopics >= 90 && c.concepts >= 300, JSON.stringify(c));
+  // Ids from v2 (concepts then) still exist; they are now subtopics with children.
+  for (const id of ['gs.physics.units.si_units', 'gs.physics.electricity.ohm_law', 'gs.chemistry.everyday.fuels', 'gs.biology.physiology.digestive']) {
+    assert.equal(gs.getNode(id).nodeType, 'subtopic', id);
+    assert.ok(gs.childIds('rrb_group_d', id).length >= 2, id);
+  }
+  // Every requested coverage area is present.
+  for (const id of ['gs.physics.units.dimensions', 'gs.physics.units.errors.least_count', 'gs.physics.vectors', 'gs.physics.matter_properties',
+    'gs.chemistry.everyday.fuels', 'gs.biology.microorganisms', 'gs.biology.heredity.evolution', 'gs.biology.ecology.biodiversity']) {
+    assert.ok(gs.isApplicable('rrb_alp', id), id);
+  }
+  // Technician Gr-III keeps its basic-physics-only scope.
+  assert.equal(gs.isApplicable('rrb_tech_gr3', 'gs.physics.matter_properties'), false);
+  assert.equal(gs.isApplicable('rrb_tech_gr3', 'gs.physics.units.errors.least_count'), true);
+  // Full tree: every applicable node appears once; microtopic ids pass the API's id check.
+  const t = await get('/syllabus/rrb_group_d/general_science/tree');
+  const flat = [];
+  const walk = (n) => { flat.push(n); n.children.forEach(walk); };
+  t.body.nodes.forEach(walk);
+  assert.equal(flat.length, c.chapters + c.topics + c.subtopics + c.concepts);
+  assert.equal(t.body.syllabusVersion, 3);
+  const kids = await get('/syllabus/rrb_group_d/general_science/nodes/gs.physics.units.errors/children');
+  assert.equal(kids.status, 200);
+  assert.deepEqual(kids.body.children.map((k) => k.nodeType), ['concept', 'concept', 'concept']);
+  const s = await get('/syllabus/rrb_group_d/general_science/search?q=least%20count');
+  assert.ok(s.body.results.some((r) => r.nodeId === 'gs.physics.units.errors.least_count'));
+});

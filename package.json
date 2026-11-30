@@ -13,7 +13,9 @@
     "railway-math": "node scripts/sync-railway-math.js",
     "syllabus": "node scripts/sync-syllabus.js",
     "gemini-live": "node scripts/gemini-live-check.js",
-    "banking-coverage": "node scripts/banking-coverage-report.js"
+    "banking-coverage": "node scripts/banking-coverage-report.js",
+    "syllabus-audit": "node scripts/syllabus-audit.js",
+    "syllabus-backup": "node scripts/syllabus-backup.js"
   },
   "type": "module",
   "dependencies": {

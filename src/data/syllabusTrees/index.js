@@ -125,7 +125,8 @@ export const SYLLABI = [
   // Shared library; Railway and SSC exams each keep their own mapping.
   // (syllabusId kept from v1 so database ids stay stable.)
   make('railway_general_awareness', 'ga', 'general_awareness', GENERAL_AWARENESS, [RAILWAY, SSC, BANK]),
-  make('railway_general_science', 'gs', 'general_science', GENERAL_SCIENCE),
+  // v3 (2026-11-30): subtopics + microtopics added (old ids kept).
+  Object.assign(make('railway_general_science', 'gs', 'general_science', GENERAL_SCIENCE), { version: 3 }),
   // Station Master (CEN 08/2026): the CEN's own sections, verbatim.
   make('station_master_science_math', 'smb', 'sm_science_math', SM_SCIENCE_MATH),
   make('station_master_logical', 'sml', 'sm_logical', SM_LOGICAL),

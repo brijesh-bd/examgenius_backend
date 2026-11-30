@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-25T10:24:13.484Z",
+  "generatedAt": "2026-11-30T09:11:58.692Z",
   "coverage": [
     {
       "examId": "rrb_ntpc",
@@ -92,14 +92,14 @@
         {
           "subjectId": "general_science",
           "chapters": 3,
-          "topics": 34,
-          "subtopics": 0,
-          "concepts": 77,
+          "topics": 37,
+          "subtopics": 94,
+          "concepts": 310,
           "status": {
             "official": 0,
             "supplementary": 0,
             "unverified": 3,
-            "draft": 111
+            "draft": 441
           }
         }
       ]
@@ -137,14 +137,14 @@
         {
           "subjectId": "general_science",
           "chapters": 3,
-          "topics": 34,
-          "subtopics": 0,
-          "concepts": 77,
+          "topics": 37,
+          "subtopics": 94,
+          "concepts": 310,
           "status": {
             "official": 0,
             "supplementary": 0,
             "unverified": 3,
-            "draft": 111
+            "draft": 441
           }
         }
       ]
@@ -195,14 +195,14 @@
         {
           "subjectId": "general_science",
           "chapters": 3,
-          "topics": 34,
-          "subtopics": 0,
-          "concepts": 77,
+          "topics": 37,
+          "subtopics": 94,
+          "concepts": 310,
           "status": {
             "official": 0,
             "supplementary": 0,
             "unverified": 3,
-            "draft": 111
+            "draft": 441
           }
         }
       ]
@@ -344,13 +344,13 @@
           "subjectId": "general_science",
           "chapters": 1,
           "topics": 7,
-          "subtopics": 0,
-          "concepts": 18,
+          "subtopics": 20,
+          "concepts": 65,
           "status": {
             "official": 0,
             "supplementary": 0,
             "unverified": 1,
-            "draft": 25
+            "draft": 92
           }
         }
       ]
@@ -981,6 +981,691 @@
           "status": {
             "official": 8,
             "supplementary": 42,
+            "unverified": 0,
+            "draft": 0
+          }
+        }
+      ]
+    },
+    {
+      "examId": "ibps_rrb_so_it",
+      "difficulty": "hard",
+      "subjects": [
+        {
+          "subjectId": "general_awareness",
+          "chapters": 6,
+          "topics": 21,
+          "subtopics": 0,
+          "concepts": 57,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 0,
+            "draft": 84
+          }
+        },
+        {
+          "subjectId": "english",
+          "chapters": 5,
+          "topics": 21,
+          "subtopics": 0,
+          "concepts": 37,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 0,
+            "draft": 63
+          }
+        },
+        {
+          "subjectId": "quant",
+          "chapters": 19,
+          "topics": 36,
+          "subtopics": 4,
+          "concepts": 77,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 0,
+            "draft": 136
+          }
+        },
+        {
+          "subjectId": "reasoning",
+          "chapters": 13,
+          "topics": 25,
+          "subtopics": 0,
+          "concepts": 47,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 0,
+            "draft": 85
+          }
+        },
+        {
+          "subjectId": "hindi",
+          "chapters": 5,
+          "topics": 19,
+          "subtopics": 0,
+          "concepts": 12,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 0,
+            "draft": 36
+          }
+        },
+        {
+          "subjectId": "banking_awareness",
+          "chapters": 8,
+          "topics": 19,
+          "subtopics": 0,
+          "concepts": 53,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 0,
+            "draft": 80
+          }
+        },
+        {
+          "subjectId": "computer",
+          "chapters": 8,
+          "topics": 17,
+          "subtopics": 0,
+          "concepts": 28,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 0,
+            "draft": 53
+          }
+        },
+        {
+          "subjectId": "professional_it",
+          "chapters": 28,
+          "topics": 79,
+          "subtopics": 5,
+          "concepts": 261,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 0,
+            "draft": 373
+          }
+        }
+      ]
+    },
+    {
+      "examId": "ibps_so_it",
+      "difficulty": "hard",
+      "subjects": [
+        {
+          "subjectId": "english",
+          "chapters": 5,
+          "topics": 21,
+          "subtopics": 0,
+          "concepts": 37,
+          "status": {
+            "official": 0,
+            "supplementary": 63,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "quant",
+          "chapters": 19,
+          "topics": 36,
+          "subtopics": 4,
+          "concepts": 77,
+          "status": {
+            "official": 0,
+            "supplementary": 136,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "reasoning",
+          "chapters": 13,
+          "topics": 25,
+          "subtopics": 0,
+          "concepts": 47,
+          "status": {
+            "official": 0,
+            "supplementary": 85,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "professional_it",
+          "chapters": 28,
+          "topics": 79,
+          "subtopics": 5,
+          "concepts": 261,
+          "status": {
+            "official": 0,
+            "supplementary": 373,
+            "unverified": 0,
+            "draft": 0
+          }
+        }
+      ]
+    },
+    {
+      "examId": "ibps_po",
+      "difficulty": "medium",
+      "subjects": [
+        {
+          "subjectId": "general_awareness",
+          "chapters": 6,
+          "topics": 21,
+          "subtopics": 0,
+          "concepts": 57,
+          "status": {
+            "official": 0,
+            "supplementary": 84,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "english",
+          "chapters": 6,
+          "topics": 24,
+          "subtopics": 0,
+          "concepts": 39,
+          "status": {
+            "official": 0,
+            "supplementary": 69,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "quant",
+          "chapters": 21,
+          "topics": 40,
+          "subtopics": 4,
+          "concepts": 85,
+          "status": {
+            "official": 0,
+            "supplementary": 150,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "reasoning",
+          "chapters": 13,
+          "topics": 25,
+          "subtopics": 0,
+          "concepts": 47,
+          "status": {
+            "official": 0,
+            "supplementary": 85,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "banking_awareness",
+          "chapters": 8,
+          "topics": 19,
+          "subtopics": 0,
+          "concepts": 53,
+          "status": {
+            "official": 0,
+            "supplementary": 80,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "computer",
+          "chapters": 2,
+          "topics": 3,
+          "subtopics": 0,
+          "concepts": 7,
+          "status": {
+            "official": 0,
+            "supplementary": 12,
+            "unverified": 0,
+            "draft": 0
+          }
+        }
+      ]
+    },
+    {
+      "examId": "ibps_clerk",
+      "difficulty": "easy",
+      "subjects": [
+        {
+          "subjectId": "general_awareness",
+          "chapters": 6,
+          "topics": 21,
+          "subtopics": 0,
+          "concepts": 57,
+          "status": {
+            "official": 0,
+            "supplementary": 84,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "english",
+          "chapters": 5,
+          "topics": 21,
+          "subtopics": 0,
+          "concepts": 37,
+          "status": {
+            "official": 0,
+            "supplementary": 63,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "quant",
+          "chapters": 20,
+          "topics": 38,
+          "subtopics": 4,
+          "concepts": 83,
+          "status": {
+            "official": 0,
+            "supplementary": 145,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "reasoning",
+          "chapters": 13,
+          "topics": 25,
+          "subtopics": 0,
+          "concepts": 47,
+          "status": {
+            "official": 0,
+            "supplementary": 85,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "banking_awareness",
+          "chapters": 8,
+          "topics": 19,
+          "subtopics": 0,
+          "concepts": 53,
+          "status": {
+            "official": 0,
+            "supplementary": 80,
+            "unverified": 0,
+            "draft": 0
+          }
+        }
+      ]
+    },
+    {
+      "examId": "ibps_rrb_po",
+      "difficulty": "medium",
+      "subjects": [
+        {
+          "subjectId": "general_awareness",
+          "chapters": 6,
+          "topics": 21,
+          "subtopics": 0,
+          "concepts": 57,
+          "status": {
+            "official": 0,
+            "supplementary": 84,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "english",
+          "chapters": 5,
+          "topics": 21,
+          "subtopics": 0,
+          "concepts": 37,
+          "status": {
+            "official": 0,
+            "supplementary": 63,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "quant",
+          "chapters": 21,
+          "topics": 40,
+          "subtopics": 4,
+          "concepts": 85,
+          "status": {
+            "official": 0,
+            "supplementary": 150,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "reasoning",
+          "chapters": 13,
+          "topics": 25,
+          "subtopics": 0,
+          "concepts": 47,
+          "status": {
+            "official": 0,
+            "supplementary": 85,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "hindi",
+          "chapters": 5,
+          "topics": 19,
+          "subtopics": 0,
+          "concepts": 12,
+          "status": {
+            "official": 0,
+            "supplementary": 36,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "banking_awareness",
+          "chapters": 8,
+          "topics": 19,
+          "subtopics": 0,
+          "concepts": 53,
+          "status": {
+            "official": 0,
+            "supplementary": 80,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "computer",
+          "chapters": 8,
+          "topics": 17,
+          "subtopics": 0,
+          "concepts": 28,
+          "status": {
+            "official": 0,
+            "supplementary": 53,
+            "unverified": 0,
+            "draft": 0
+          }
+        }
+      ]
+    },
+    {
+      "examId": "ibps_rrb_clerk",
+      "difficulty": "easy",
+      "subjects": [
+        {
+          "subjectId": "general_awareness",
+          "chapters": 6,
+          "topics": 21,
+          "subtopics": 0,
+          "concepts": 57,
+          "status": {
+            "official": 0,
+            "supplementary": 84,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "english",
+          "chapters": 5,
+          "topics": 21,
+          "subtopics": 0,
+          "concepts": 37,
+          "status": {
+            "official": 0,
+            "supplementary": 63,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "quant",
+          "chapters": 20,
+          "topics": 38,
+          "subtopics": 4,
+          "concepts": 83,
+          "status": {
+            "official": 0,
+            "supplementary": 145,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "reasoning",
+          "chapters": 13,
+          "topics": 25,
+          "subtopics": 0,
+          "concepts": 47,
+          "status": {
+            "official": 0,
+            "supplementary": 85,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "hindi",
+          "chapters": 5,
+          "topics": 19,
+          "subtopics": 0,
+          "concepts": 12,
+          "status": {
+            "official": 0,
+            "supplementary": 36,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "banking_awareness",
+          "chapters": 8,
+          "topics": 19,
+          "subtopics": 0,
+          "concepts": 53,
+          "status": {
+            "official": 0,
+            "supplementary": 80,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "computer",
+          "chapters": 8,
+          "topics": 17,
+          "subtopics": 0,
+          "concepts": 28,
+          "status": {
+            "official": 0,
+            "supplementary": 53,
+            "unverified": 0,
+            "draft": 0
+          }
+        }
+      ]
+    },
+    {
+      "examId": "sbi_po",
+      "difficulty": "hard",
+      "subjects": [
+        {
+          "subjectId": "general_awareness",
+          "chapters": 6,
+          "topics": 21,
+          "subtopics": 0,
+          "concepts": 57,
+          "status": {
+            "official": 0,
+            "supplementary": 84,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "english",
+          "chapters": 6,
+          "topics": 24,
+          "subtopics": 0,
+          "concepts": 39,
+          "status": {
+            "official": 0,
+            "supplementary": 69,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "quant",
+          "chapters": 21,
+          "topics": 40,
+          "subtopics": 4,
+          "concepts": 85,
+          "status": {
+            "official": 0,
+            "supplementary": 150,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "reasoning",
+          "chapters": 13,
+          "topics": 25,
+          "subtopics": 0,
+          "concepts": 47,
+          "status": {
+            "official": 0,
+            "supplementary": 85,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "banking_awareness",
+          "chapters": 8,
+          "topics": 19,
+          "subtopics": 0,
+          "concepts": 53,
+          "status": {
+            "official": 0,
+            "supplementary": 80,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "computer",
+          "chapters": 8,
+          "topics": 17,
+          "subtopics": 0,
+          "concepts": 28,
+          "status": {
+            "official": 0,
+            "supplementary": 53,
+            "unverified": 0,
+            "draft": 0
+          }
+        }
+      ]
+    },
+    {
+      "examId": "sbi_clerk",
+      "difficulty": "medium",
+      "subjects": [
+        {
+          "subjectId": "general_awareness",
+          "chapters": 6,
+          "topics": 21,
+          "subtopics": 0,
+          "concepts": 57,
+          "status": {
+            "official": 0,
+            "supplementary": 84,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "english",
+          "chapters": 5,
+          "topics": 21,
+          "subtopics": 0,
+          "concepts": 37,
+          "status": {
+            "official": 0,
+            "supplementary": 63,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "quant",
+          "chapters": 20,
+          "topics": 38,
+          "subtopics": 4,
+          "concepts": 83,
+          "status": {
+            "official": 0,
+            "supplementary": 145,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "reasoning",
+          "chapters": 13,
+          "topics": 25,
+          "subtopics": 0,
+          "concepts": 47,
+          "status": {
+            "official": 0,
+            "supplementary": 85,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "banking_awareness",
+          "chapters": 8,
+          "topics": 19,
+          "subtopics": 0,
+          "concepts": 53,
+          "status": {
+            "official": 0,
+            "supplementary": 80,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "computer",
+          "chapters": 8,
+          "topics": 17,
+          "subtopics": 0,
+          "concepts": 28,
+          "status": {
+            "official": 0,
+            "supplementary": 53,
             "unverified": 0,
             "draft": 0
           }

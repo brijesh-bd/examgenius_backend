@@ -16,7 +16,7 @@ import { LearningProgressStore } from '../src/services/learningProgressStore.js'
 import { SectionCache } from '../src/services/sectionCache.js';
 import { SectionJobs } from '../src/services/sectionJobs.js';
 import { NotesQuota } from '../src/services/notesQuota.js';
-import { GeminiJsonClient } from '../src/services/geminiClient.js';
+import { GeminiJsonClient, resetModelQuota } from '../src/services/geminiClient.js';
 import { checkSection, QUALITY_RULES } from '../src/services/sectionGenerator.js';
 import { ancientIndiaOutline } from '../src/data/outlines/ancient_india.js';
 import { validateNoteContent, UnavailableNotesGenerator } from '../src/services/notesGenerator.js';
@@ -1370,6 +1370,7 @@ test('gemini client: per-MODEL quota exhausted → next model (no retry); projec
       }],
     },
   };
+  resetModelQuota();
   const g = fakeGemini([[429, perModel], okResp({ ok: 1 })]);
   const logs = [];
   const log = { warn: (m) => logs.push(m), error: (m) => logs.push(m) };
@@ -1378,12 +1379,19 @@ test('gemini client: per-MODEL quota exhausted → next model (no retry); projec
   assert.deepEqual(g.seen, ['primary', 'backup'], 'exhausted model not retried; backup used');
   assert.equal(r.model, 'backup');
   assert.ok(logs.some((m) => m.includes('trying the next model')));
+  // The used-up model is remembered: the next request starts with backup.
+  const g1 = fakeGemini([okResp({ ok: 2 })]);
+  const c1 = new GeminiJsonClient({ apiKey: 'k', timeoutMs: 1000, fetchImpl: g1.fetchImpl, log, sleep: async () => {} });
+  assert.equal((await c1.generate({ models: ['primary', 'backup'], label: 't', systemPrompt: '', prompt: '', schema: {} })).model, 'backup');
+  assert.deepEqual(g1.seen, ['backup']);
+  resetModelQuota();
   // Last model also out of quota → the quota error (nothing left to try).
   const g2 = fakeGemini([[429, perModel], [429, perModel]]);
   const c2 = new GeminiJsonClient({ apiKey: 'k', timeoutMs: 1000, fetchImpl: g2.fetchImpl, log, sleep: async () => {} });
   const err = await c2.generate({ models: ['primary', 'backup'], label: 't', systemPrompt: '', prompt: '', schema: {} }).catch((e) => e);
   assert.ok(err instanceof AiServiceError && err.quotaExhausted);
   assert.deepEqual(g2.seen, ['primary', 'backup']);
+  resetModelQuota();
 });
 
 test('gemini client: project-wide quota exhausted (429) is logged, never retried, no model switch', async () => {
