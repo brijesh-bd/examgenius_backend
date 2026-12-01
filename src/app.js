@@ -22,6 +22,8 @@ import { findOutline, hasAnyOutline, outlineSections } from './data/outlines/ind
 import { syllabusScope } from './services/outlineGenerator.js';
 import { TopicSummaryStore } from './services/topicSummary.js';
 import { registerNotesStream } from './services/notesStream.js';
+import { registerMockRoutes } from './services/mockTests.js';
+import { registerRevisionRoutes } from './services/revisionRoutes.js';
 import { buildExamTree, walkTree } from './services/syllabusTree.js';
 import { findManifest, manifestReport } from './data/manifests/index.js';
 import { MODE_GUIDE, blocksFor, templateFor } from './data/contentTemplates.js';
@@ -85,6 +87,9 @@ export function createApp({
   topicSummaries = null,
   notesCache = null,
   summaryGenerator = null,
+  questionReports = null,
+  revisionStore = null,
+  revisionGenerator = null,
   logRequests = false,
 }) {
   const app = express();
@@ -607,7 +612,13 @@ export function createApp({
         isPreview = generated.isPreview && generated.questions.length > 0;
         questions = generated.isPreview
           ? generated.questions
-          : await bank.add(generated.questions, { examId: exam.id, language, model: generated.model });
+          : await bank.add(generated.questions, {
+            examId: exam.id,
+            language,
+            model: generated.model,
+            // Subject tag for the shared bank (mock tests pick by subject).
+            subjectOf: (topicId) => topicIndex(exam.id).get(topicId)?.subject.id ?? null,
+          });
         aiCount = generated.isPreview ? 0 : questions.length;
         model = generated.model ?? null;
       }
@@ -789,6 +800,7 @@ export function createApp({
 
   const ListQuery = z.object({
     category: Category,
+    kind: z.enum(['practice', 'mock']).optional(),
     examId: z.string().max(60).optional(),
     subjectId: z.string().max(60).optional(),
     topicId: z.string().max(100).optional(),
@@ -869,6 +881,8 @@ export function createApp({
       requestedCount: set.questionCount,
       isPreview: set.isPreview,
       questions: set.questions,
+      // Mock retake: same pattern, marking and time limit.
+      ...(set.kind === 'mock' ? { mock: set.mock, timeLimitSeconds: set.timeLimitSeconds, questionSource: 'bank' } : {}),
     });
     res.status(201).json(toPublicSession(session));
   });
@@ -1273,6 +1287,15 @@ export function createApp({
   // development, NOTES_SHOW_DRAFT_OUTLINES=true). Students never see them.
   const adminIds = new Set(config.adminUserIds ?? []);
   const isAdmin = (user) => user?.role === 'admin' || adminIds.has(user?._id);
+
+  // Universal mock tests + shared-bank moderation (src/services/mockTests.js).
+  if (questionReports) {
+    registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports: questionReports, config });
+  }
+  // Quick Revision (src/services/revisionRoutes.js): shared, validated revision per chapter.
+  if (revisionStore && revisionGenerator) {
+    registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, store: revisionStore, generator: revisionGenerator, notesQuota, categoryIds });
+  }
   const draftsFor = (req) =>
     isAdmin(req.user) && (req.query?.preview === '1' || Boolean(config.notes?.showDraftOutlines));
 

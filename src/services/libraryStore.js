@@ -52,8 +52,13 @@ export class LibraryStore {
     model = null,
     source = null,
     isPreview = false,
+    mock = null,
+    timeLimitSeconds = undefined,
   }) {
     const set = {
+      // 'mock' sets keep their pattern (sections, marking, time) for retakes.
+      kind: mock ? 'mock' : 'practice',
+      ...(mock ? { mock, timeLimitSeconds } : {}),
       _id: id,
       userId,
       requestKey,
@@ -106,6 +111,9 @@ export class LibraryStore {
     if (f.topicId) query['topics.id'] = f.topicId;
     if (f.difficulty) query.difficulty = f.difficulty;
     if (f.language) query.language = f.language;
+    // Older sets have no kind: they are practice sets.
+    if (f.kind === 'mock') query.kind = 'mock';
+    if (f.kind === 'practice') query.kind = { $ne: 'mock' };
     if (f.from || f.to) {
       query.createdAt = {};
       if (f.from) query.createdAt.$gte = new Date(f.from);
@@ -273,6 +281,8 @@ export function toPublicSet(s) {
     difficulty: s.difficulty,
     language: s.language,
     questionCount: s.questionCount,
+    kind: s.kind ?? 'practice',
+    mockKind: s.mock?.kind ?? null,
     isPreview: Boolean(s.isPreview),
     createdAt: new Date(s.createdAt).toISOString(),
     stats: {

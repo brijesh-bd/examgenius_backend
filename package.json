@@ -15,7 +15,8 @@
     "gemini-live": "node scripts/gemini-live-check.js",
     "banking-coverage": "node scripts/banking-coverage-report.js",
     "syllabus-audit": "node scripts/syllabus-audit.js",
-    "syllabus-backup": "node scripts/syllabus-backup.js"
+    "syllabus-backup": "node scripts/syllabus-backup.js",
+    "bank-moderation": "node scripts/bank-moderation.js"
   },
   "type": "module",
   "dependencies": {

@@ -1,0 +1,413 @@
+// Universal mock tests (every exam in the catalog, no exam-specific code).
+//
+// Questions come ONLY from the shared bank's approved pool — mock tests never
+// call the AI. Tests run on the existing practice engine: a mock is a
+// practice session + a Library set with `mock` metadata (kind, sections,
+// marking). Submit / results / retake use the existing endpoints.
+import crypto from 'node:crypto';
+import { z } from 'zod';
+
+import { findExam, getSyllabus } from './examService.js';
+import { findMockPattern, mockPatterns, subjectMarking } from '../data/examPatterns.js';
+import { toPublicSession } from './practiceStore.js';
+import { toPublicSet } from './libraryStore.js';
+
+export const MOCK_KINDS = ['full', 'subject', 'chapter', 'custom'];
+/** Default level mix for "mixed" tests (configurable per call site). */
+export const MIXED_DISTRIBUTION = { easy: 0.3, medium: 0.5, hard: 0.2 };
+export const MOCK_LIMITS = { minCount: 5, maxCount: 200, minMinutes: 5, maxMinutes: 240 };
+export const REPORT_REASONS = ['wrong_answer', 'unclear', 'wrong_language', 'wrong_topic', 'duplicate', 'other'];
+
+const StartBody = z.object({
+  examId: z.string().max(60),
+  kind: z.enum(MOCK_KINDS),
+  patternId: z.string().max(80).optional(),
+  subjectIds: z.array(z.string().max(60)).max(20).default([]),
+  topicIds: z.array(z.string().max(120)).max(100).default([]),
+  difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('mixed'),
+  language: z.enum(['en', 'hi']).default('en'),
+  count: z.number().int().min(MOCK_LIMITS.minCount).max(MOCK_LIMITS.maxCount).optional(),
+  durationMinutes: z.number().int().min(MOCK_LIMITS.minMinutes).max(MOCK_LIMITS.maxMinutes).optional(),
+  // Explicitly accept fewer questions than asked (never for full-length).
+  acceptAvailable: z.boolean().default(false),
+  requestKey: z.string().min(8).max(80).optional(),
+});
+
+const ProgressBody = z.object({
+  answers: z.record(z.string(), z.number().int().min(0).max(9)).default({}),
+  marked: z.array(z.string()).max(500).default([]),
+  visited: z.array(z.string()).max(500).default([]),
+  current: z.number().int().min(0).max(500).default(0),
+  remainingSeconds: z.number().int().min(0).max(24 * 3600).nullable().default(null),
+});
+
+/** Level split of [count] for a difficulty choice. */
+export function levelPlan(difficulty, count, mix = MIXED_DISTRIBUTION) {
+  if (difficulty !== 'mixed') return [[difficulty, count]];
+  const easy = Math.round(count * mix.easy);
+  const hard = Math.round(count * mix.hard);
+  return [['easy', easy], ['medium', count - easy - hard], ['hard', hard]].filter(([, n]) => n > 0);
+}
+
+export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports, config }) {
+  const subjectsOf = (exam) => getSyllabus(exam.id)?.subjects ?? [];
+  const practiceMarking = { marks: config.practice?.correctMark ?? 1, negative: config.practice?.negativeMark ?? 0.25 };
+
+  function examOr404(examId) {
+    const exam = findExam(examId);
+    if (!exam) throw httpError(404, 'Unknown exam');
+    return exam;
+  }
+
+  /** Approved questions for these topics: { total, easy, medium, hard }. */
+  async function countFor(topicIds, language, counts = null) {
+    const map = counts ?? (await bank.eligibleCounts({ topicIds, language }));
+    const sum = { total: 0, easy: 0, medium: 0, hard: 0 };
+    for (const id of topicIds) {
+      const c = map.get(id);
+      if (c) for (const k of Object.keys(sum)) sum[k] += c[k];
+    }
+    return sum;
+  }
+  const usable = (sum, difficulty) => (difficulty === 'mixed' ? sum.total : sum[difficulty]);
+
+  /**
+   * Picks [count] distinct questions for [topicIds]: the level plan first,
+   * then any level for a mixed test that is short on one level.
+   */
+  async function pickFor({ topicIds, difficulty, language, count, excludeIds, seenIds }) {
+    const picked = [];
+    const exclude = () => [...excludeIds, ...picked.map((q) => q.bankId)];
+    for (const [level, n] of levelPlan(difficulty, count)) {
+      picked.push(...(await bank.pickEligible({ topicIds, difficulty: level, language, count: n, excludeIds: exclude(), seenIds })));
+    }
+    if (difficulty === 'mixed' && picked.length < count) {
+      picked.push(...(await bank.pickEligible({ topicIds, language, count: count - picked.length, excludeIds: exclude(), seenIds })));
+    }
+    return picked;
+  }
+
+  function insufficient(details) {
+    const err = httpError(409, `Only ${details.available} approved questions match (needed ${details.requested}).`, 'MOCK_INSUFFICIENT');
+    return Object.assign(err, { details });
+  }
+
+  // ── Dashboard: patterns + subjects/chapters with approved counts ──────────
+  api.get('/mock/dashboard', requireAuth, async (req, res) => {
+    const q = z.object({ examId: z.string().max(60), language: z.enum(['en', 'hi']).default('en') }).parse(req.query);
+    const exam = examOr404(q.examId);
+    const subjects = subjectsOf(exam);
+    const allTopicIds = subjects.flatMap((s) => s.topics.map((t) => t.id));
+    const counts = await bank.eligibleCounts({ topicIds: allTopicIds, language: q.language });
+    const subjectRows = await Promise.all(
+      subjects.map(async (s) => ({
+        id: s.id,
+        name: s.name,
+        available: await countFor(s.topics.map((t) => t.id), q.language, counts),
+        chapters: await Promise.all(
+          s.topics.map(async (t) => ({ id: t.id, name: t.name, available: await countFor([t.id], q.language, counts) })),
+        ),
+      })),
+    );
+    const patterns = mockPatterns(exam).map((p) => ({
+      ...p,
+      sections: p.sections.map((sec) => {
+        const subject = subjectRows.find((s) => s.id === sec.subjectId);
+        return { ...sec, available: subject?.available.total ?? 0 };
+      }),
+    }));
+    const active = await practice.findActiveMock(req.user._id, exam.id);
+    const history = await library.listSets(req.user._id, {
+      category: exam.categoryId, examId: exam.id, kind: 'mock', sort: 'latest', page: 1, pageSize: 5,
+    });
+    res.json({
+      examId: exam.id,
+      examName: exam.name,
+      categoryId: exam.categoryId,
+      language: q.language,
+      patterns,
+      subjects: subjectRows,
+      totalAvailable: subjectRows.reduce((a, s) => a + s.available.total, 0),
+      limits: MOCK_LIMITS,
+      defaultMarking: subjectMarking(exam, subjects[0]?.id) ?? practiceMarking,
+      activeSessionId: active?._id ?? null,
+      recent: history.items.map(toPublicSet),
+      recentTotal: history.total,
+    });
+  });
+
+  // ── Start ─────────────────────────────────────────────────────────────────
+  const inflight = new Map();
+
+  api.post('/mock/start', requireAuth, async (req, res) => {
+    const body = StartBody.parse(req.body);
+    const exam = examOr404(body.examId);
+    const userId = req.user._id;
+
+    // Idempotent per requestKey (double tap / network retry → same test).
+    if (body.requestKey) {
+      const flightKey = `${userId}:${body.requestKey}`;
+      if (inflight.has(flightKey)) await inflight.get(flightKey).catch(() => {});
+      const prev = await library.findByRequestKey(userId, body.requestKey);
+      if (prev) {
+        const s = await practice.findSession(userId, prev.sessionId);
+        if (s) return res.status(201).json(toPublicSession(s));
+      }
+      const work = start(body, exam, userId);
+      inflight.set(flightKey, work);
+      try {
+        return res.status(201).json(toPublicSession(await work));
+      } finally {
+        inflight.delete(flightKey);
+      }
+    }
+    res.status(201).json(toPublicSession(await start(body, exam, userId)));
+  });
+
+  async function start(body, exam, userId) {
+    const subjects = subjectsOf(exam);
+    const subjectById = new Map(subjects.map((s) => [s.id, s]));
+    const topicInfo = new Map(subjects.flatMap((s) => s.topics.map((t) => [t.id, { topic: t, subject: s }])));
+    const seenIds = await bank.seenBy(userId);
+    let questions = [];
+    let timeLimitSeconds;
+    let sections;
+    let patternId = null;
+
+    const tag = (q, subject, marking, section = null) => ({
+      ...q,
+      topicName: topicInfo.get(q.topicId)?.topic.name ?? q.topicId,
+      subjectId: subject.id,
+      subjectName: subject.name,
+      section,
+      marks: marking.marks,
+      negative: marking.negative,
+    });
+
+    if (body.kind === 'full') {
+      const pattern = body.patternId ? findMockPattern(exam, body.patternId) : mockPatterns(exam).find((p) => p.available);
+      if (!pattern || !pattern.available) {
+        throw Object.assign(
+          httpError(409, 'A verified full-length pattern is not available for this exam yet.', 'PATTERN_UNAVAILABLE'),
+          { details: { reason: pattern?.unavailableReason ?? 'NO_PATTERN' } },
+        );
+      }
+      patternId = pattern.id;
+      // Check every section first: never a silently incomplete full-length test.
+      const perSection = [];
+      for (const sec of pattern.sections) {
+        const subject = subjectById.get(sec.subjectId);
+        const sum = await countFor(subject.topics.map((t) => t.id), body.language);
+        perSection.push({ name: sec.name, subjectId: sec.subjectId, requested: sec.questions, available: sum.total });
+      }
+      if (perSection.some((s) => s.available < s.requested)) {
+        throw insufficient({
+          kind: 'full',
+          requested: pattern.totalQuestions,
+          available: perSection.reduce((a, s) => a + Math.min(s.available, s.requested), 0),
+          sections: perSection,
+        });
+      }
+      for (const sec of pattern.sections) {
+        const subject = subjectById.get(sec.subjectId);
+        const picked = await pickFor({
+          topicIds: subject.topics.map((t) => t.id),
+          difficulty: body.difficulty,
+          language: body.language,
+          count: sec.questions,
+          excludeIds: questions.map((q) => q.bankId),
+          seenIds,
+        });
+        if (picked.length < sec.questions) throw insufficient({ kind: 'full', requested: pattern.totalQuestions, available: questions.length + picked.length, sections: perSection });
+        questions.push(...picked.map((q) => tag(q, subject, { marks: sec.marksPerQuestion, negative: sec.negativePerQuestion }, sec.name)));
+      }
+      timeLimitSeconds = pattern.durationMinutes * 60;
+      sections = pattern.sections.map((s) => ({ name: s.name, subjectId: s.subjectId, questions: s.questions, minutes: s.minutes }));
+    } else {
+      // subject: one subject (all chapters); chapter: chapters of one subject;
+      // custom: any subjects and/or chapters.
+      let topicIds;
+      if (body.kind === 'subject') {
+        if (body.subjectIds.length !== 1) throw httpError(400, 'Select one subject');
+        const s = subjectById.get(body.subjectIds[0]);
+        if (!s) throw httpError(400, 'Unknown subject');
+        topicIds = s.topics.map((t) => t.id);
+      } else if (body.kind === 'chapter') {
+        if (body.topicIds.length < 1) throw httpError(400, 'Select a chapter');
+        topicIds = body.topicIds;
+        if (new Set(topicIds.map((id) => topicInfo.get(id)?.subject.id)).size !== 1) throw httpError(400, 'Chapters must belong to one subject');
+      } else {
+        // A subject with some chapters picked = only those chapters; otherwise the whole subject.
+        const picked = new Set(body.topicIds);
+        const fromSubjects = body.subjectIds.flatMap((id) => {
+          const ids = subjectById.get(id)?.topics.map((t) => t.id) ?? [];
+          return ids.some((t) => picked.has(t)) ? [] : ids;
+        });
+        topicIds = [...new Set([...fromSubjects, ...body.topicIds])];
+        if (topicIds.length === 0) throw httpError(400, 'Select at least one subject or chapter');
+      }
+      if (topicIds.some((id) => !topicInfo.has(id))) throw httpError(400, 'Unknown chapter for this exam');
+      const count = body.count ?? 25;
+      const sum = await countFor(topicIds, body.language);
+      const have = usable(sum, body.difficulty);
+      if (have < count && !(body.acceptAvailable && have >= MOCK_LIMITS.minCount)) {
+        throw insufficient({ kind: body.kind, requested: count, available: have, byLevel: sum });
+      }
+      const target = Math.min(count, have);
+      // Spread across subjects in proportion to how many chapters each has.
+      const bySubject = new Map();
+      for (const id of topicIds) {
+        const sid = topicInfo.get(id).subject.id;
+        bySubject.set(sid, [...(bySubject.get(sid) ?? []), id]);
+      }
+      const groups = [...bySubject];
+      let remaining = target;
+      for (const [i, [sid, ids]] of groups.entries()) {
+        const share = i === groups.length - 1 ? remaining : Math.round((target * ids.length) / topicIds.length);
+        const picked = await pickFor({ topicIds: ids, difficulty: body.difficulty, language: body.language, count: share, excludeIds: questions.map((q) => q.bankId), seenIds });
+        const subject = subjectById.get(sid);
+        const marking = subjectMarking(exam, sid) ?? practiceMarking;
+        questions.push(...picked.map((q) => tag(q, subject, marking)));
+        remaining -= picked.length;
+      }
+      // A subject came up short: top up from the whole selection.
+      if (questions.length < target) {
+        const more = await pickFor({ topicIds, difficulty: body.difficulty, language: body.language, count: target - questions.length, excludeIds: questions.map((q) => q.bankId), seenIds });
+        for (const q of more) {
+          const subject = topicInfo.get(q.topicId).subject;
+          questions.push(tag(q, subject, subjectMarking(exam, subject.id) ?? practiceMarking));
+        }
+      }
+      if (questions.length < Math.min(target, MOCK_LIMITS.minCount) || questions.length === 0) {
+        throw insufficient({ kind: body.kind, requested: count, available: questions.length, byLevel: sum });
+      }
+      timeLimitSeconds = (body.durationMinutes ?? Math.max(MOCK_LIMITS.minMinutes, Math.ceil((questions.length * (config.practice?.secondsPerQuestion ?? 60)) / 60))) * 60;
+      sections = groups.map(([sid]) => ({ name: subjectById.get(sid).name, subjectId: sid, questions: questions.filter((q) => q.subjectId === sid).length, minutes: null }));
+    }
+
+    // Full-length tests keep pattern order (section by section); others are shuffled by the bank already.
+    const usedSubjects = [...new Map(questions.map((q) => [q.subjectId, q.subjectName]))];
+    const usedTopics = [...new Set(questions.map((q) => q.topicId))].map((id) => topicInfo.get(id));
+    const mock = {
+      kind: body.kind,
+      patternId,
+      difficulty: body.difficulty,
+      sections,
+      totalMarks: Math.round(questions.reduce((a, q) => a + q.marks, 0) * 100) / 100,
+      marking: [...new Set(questions.map((q) => `${q.marks}/${q.negative}`))].map((m) => {
+        const [marks, negative] = m.split('/').map(Number);
+        return { marks, negative };
+      }),
+    };
+    const setId = crypto.randomUUID();
+    const difficulty = body.difficulty === 'mixed' ? 'mixed' : body.difficulty;
+    const session = await practice.createSession({
+      setId,
+      userId,
+      exam,
+      subjects: usedSubjects.map(([, name]) => name),
+      topics: usedTopics.map((t) => t.topic.name),
+      difficulty,
+      requestedCount: questions.length,
+      isPreview: false,
+      questionSource: 'bank',
+      questions: questions.map((q) => ({ ...q, id: crypto.randomUUID() })),
+      timeLimitSeconds,
+      mock,
+    });
+    const { set, created } = await library.createSet({
+      id: setId,
+      userId,
+      requestKey: body.requestKey ?? null,
+      exam,
+      subjects: usedSubjects.map(([id, name]) => ({ id, name })),
+      topics: usedTopics.map((t) => ({ id: t.topic.id, name: t.topic.name, subjectId: t.subject.id })),
+      difficulty,
+      language: body.language,
+      questions: session.questions,
+      sessionId: session._id,
+      source: { bank: questions.length, ai: 0 },
+      mock,
+      timeLimitSeconds,
+    });
+    if (!created) return practice.findSession(userId, set.sessionId);
+    return session;
+  }
+
+  // ── Autosave / resume ─────────────────────────────────────────────────────
+  api.put('/mock/sessions/:sessionId/progress', requireAuth, async (req, res) => {
+    const body = ProgressBody.parse(req.body);
+    const ok = await practice.saveProgress(req.user._id, req.params.sessionId, body);
+    if (!ok) throw httpError(409, 'This test is closed or was not found', 'MOCK_CLOSED');
+    res.status(204).end();
+  });
+
+  api.get('/mock/sessions/:sessionId', requireAuth, async (req, res) => {
+    const s = await practice.findSession(req.user._id, req.params.sessionId);
+    if (!s || !s.mock) throw httpError(404, 'Mock test not found');
+    if (await practice.findResultBySession(req.user._id, s._id)) throw httpError(409, 'This test was already submitted', 'MOCK_CLOSED');
+    res.json(toPublicSession(s));
+  });
+
+  api.get('/mock/history', requireAuth, async (req, res) => {
+    const q = z.object({
+      examId: z.string().max(60),
+      page: z.coerce.number().int().min(1).max(1000).default(1),
+      pageSize: z.coerce.number().int().min(1).max(50).default(20),
+    }).parse(req.query);
+    const exam = examOr404(q.examId);
+    const page = await library.listSets(req.user._id, { category: exam.categoryId, examId: exam.id, kind: 'mock', sort: 'latest', page: q.page, pageSize: q.pageSize });
+    res.json({ ...page, items: page.items.map(toPublicSet) });
+  });
+
+  // ── Reporting (student) and moderation (admin) ───────────────────────────
+  api.post('/mock/questions/report', requireAuth, async (req, res) => {
+    const body = z.object({
+      sessionId: z.string().max(80),
+      questionId: z.string().max(80),
+      reason: z.enum(REPORT_REASONS),
+      comment: z.string().trim().max(500).optional(),
+    }).parse(req.body);
+    const s = await practice.findSession(req.user._id, body.sessionId);
+    const q = s?.questions.find((x) => x.id === body.questionId);
+    if (!q?.bankId) throw httpError(404, 'Question not found');
+    // Reports are private (who reported is never copied to the shared bank).
+    await reports.updateOne(
+      { bankId: q.bankId, userId: req.user._id },
+      { $set: { reason: body.reason, comment: body.comment ?? null, updatedAt: new Date() }, $setOnInsert: { _id: crypto.randomUUID(), createdAt: new Date() } },
+      { upsert: true },
+    );
+    await bank.noteReport(q.bankId, await reports.countDocuments({ bankId: q.bankId }));
+    res.status(204).end();
+  });
+
+  api.get('/admin/questions', requireAuth, async (req, res) => {
+    if (!isAdmin(req.user)) throw httpError(403, 'Admins only', 'ADMIN_ONLY');
+    const q = z.object({
+      status: z.enum(['pending', 'approved', 'rejected']).default('pending'),
+      page: z.coerce.number().int().min(1).max(1000).default(1),
+      pageSize: z.coerce.number().int().min(1).max(100).default(20),
+    }).parse(req.query);
+    const page = await bank.listForReview(q);
+    const ids = page.items.map((d) => d._id);
+    const rows = await reports.aggregate([{ $match: { bankId: { $in: ids } } }, { $group: { _id: '$bankId', reasons: { $push: '$reason' } } }]).toArray();
+    const reasons = new Map(rows.map((r) => [r._id, r.reasons]));
+    res.json({
+      ...page,
+      items: page.items.map(({ fingerprint: _f, textKey: _t, ...d }) => ({ id: d._id, ...d, _id: undefined, reportReasons: reasons.get(d._id) ?? [] })),
+    });
+  });
+
+  api.post('/admin/questions/:id/review', requireAuth, async (req, res) => {
+    if (!isAdmin(req.user)) throw httpError(403, 'Admins only', 'ADMIN_ONLY');
+    const body = z.object({ action: z.enum(['approve', 'reject']), correctIndex: z.number().int().min(0).max(9).optional() }).parse(req.body);
+    let doc;
+    try {
+      doc = await bank.review(req.params.id, { action: body.action, correctIndex: body.correctIndex ?? null, reviewer: req.user._id });
+    } catch (err) {
+      throw httpError(400, err.message, 'BAD_REVIEW');
+    }
+    if (!doc) throw httpError(404, 'Question not found');
+    res.json({ id: doc._id, status: doc.status, correctIndex: doc.correctIndex });
+  });
+}

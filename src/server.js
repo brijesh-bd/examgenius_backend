@@ -5,6 +5,7 @@ import { UserStore } from './services/userStore.js';
 import { PracticeStore } from './services/practiceStore.js';
 import { createQuestionGenerator } from './services/questionGenerator.js';
 import { QuestionBank } from './services/questionBank.js';
+import { RevisionStore, createRevisionGenerator } from './services/quickRevision.js';
 import { SubscriptionService } from './services/subscription.js';
 import { LibraryStore } from './services/libraryStore.js';
 import { NotesStore } from './services/notesStore.js';
@@ -52,6 +53,9 @@ const app = createApp({
   topicSummaries: new TopicSummaryStore(db),
   notesCache: new NotesCache(db),
   summaryGenerator: createSummaryGenerator(config.ai),
+  questionReports: db.questionReports,
+  revisionStore: new RevisionStore(db),
+  revisionGenerator: createRevisionGenerator(config.ai),
   logRequests: true,
 });
 

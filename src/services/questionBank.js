@@ -33,9 +33,11 @@ export class QuestionBank {
    * Up to [count] unseen AI questions for these topics/level/language,
    * spread across the requested topics as evenly as the bank allows.
    */
-  async pick({ topicIds, nodeIds = null, difficulty, language, count, excludeIds = [] }) {
-    if (count <= 0) return [];
-    const base = { difficulty, language, source: 'ai', _id: { $nin: excludeIds } };
+  async pick({ topicIds, nodeIds = null, difficulty, language, count, excludeIds = [], eligibleOnly = false }) {
+    if (count <= 0 || topicIds.length === 0) return [];
+    // Practice keeps its old pool (minus rejected); mock tests use approved only.
+    const base = { language, source: 'ai', _id: { $nin: excludeIds }, ...(eligibleOnly ? ELIGIBLE : NOT_REJECTED) };
+    if (difficulty) base.difficulty = difficulty;
     // Concept-scoped sets only use questions tagged with one of those concepts.
     if (nodeIds) base.nodeId = { $in: nodeIds };
     const perTopic = Math.ceil(count / topicIds.length);
@@ -66,7 +68,7 @@ export class QuestionBank {
    * this student's recent tests). Used to check a bank set BEFORE creating it.
    */
   async availability({ topicIds, nodeIds = null, difficulty, language, seenIds = [] }) {
-    const match = { difficulty, language, source: 'ai', topicId: { $in: topicIds } };
+    const match = { difficulty, language, source: 'ai', topicId: { $in: topicIds }, ...NOT_REJECTED };
     if (nodeIds) match.nodeId = { $in: nodeIds };
     const [total, seen] = await Promise.all([
       this.bank.countDocuments(match),
@@ -97,9 +99,160 @@ export class QuestionBank {
    * Stores AI questions (skipping duplicates) and returns them with their
    * `bankId`, ready to put into a session.
    */
-  async add(questions, { examId, language, model }) {
+  async add(questions, { examId, language, model, subjectOf = () => null }) {
     const now = new Date();
-    const docs = questions.map((q) => ({
+    // Near-duplicates: same question text in the same language (options may differ).
+    const keys = questions.map((q) => textKey(q.question));
+    const twins = new Map(
+      (await this.bank
+        .find({ language, textKey: { $in: keys } }, { projection: { textKey: 1 } })
+        .toArray()).map((d) => [d.textKey, d._id]),
+    );
+    const docs = questions.map((q, i) => {
+      const issues = qualityIssues(q, language);
+      if (q.validation?.status !== 'passed') issues.push('not_validated');
+      const duplicateOf = twins.get(keys[i]) ?? null;
+      if (duplicateOf) issues.push('near_duplicate');
+      // Shared mock tests only use approved questions; anything doubtful waits for an admin.
+      return {
+        ...bankDoc(q, { examId, language, model, now }),
+        textKey: keys[i],
+        subjectId: q.subjectId ?? subjectOf(q.topicId),
+        status: issues.length ? 'pending' : 'approved',
+        qualityIssues: issues,
+        duplicateOf,
+        reportCount: 0,
+      };
+    });
+    return this.#insert(docs, questions);
+  }
+
+  async #insert(docs, questions) {
+    if (docs.length) {
+      try {
+        await this.bank.insertMany(docs, { ordered: false });
+      } catch (err) {
+        // Duplicate fingerprints are expected (same question generated twice).
+        if (err?.code !== 11000 && !err?.writeErrors?.every?.((e) => e.code === 11000)) throw err;
+      }
+    }
+    return docs.map((d, i) => ({ ...questions[i], bankId: d._id }));
+  }
+
+  count(filter = {}) {
+    return this.bank.countDocuments(filter);
+  }
+
+  // ── Mock tests: approved pool only ────────────────────────────────────────
+
+  /**
+   * Approved questions per topic and difficulty for one language:
+   * Map topicId → { total, easy, medium, hard }.
+   */
+  async eligibleCounts({ topicIds, language }) {
+    const rows = await this.bank
+      .aggregate([
+        { $match: { language, source: 'ai', topicId: { $in: topicIds }, ...ELIGIBLE } },
+        { $group: { _id: { t: '$topicId', d: '$difficulty' }, n: { $sum: 1 } } },
+      ])
+      .toArray();
+    const out = new Map();
+    for (const { _id, n } of rows) {
+      const c = out.get(_id.t) ?? { total: 0, easy: 0, medium: 0, hard: 0 };
+      c.total += n;
+      if (_id.d in c) c[_id.d] += n;
+      out.set(_id.t, c);
+    }
+    return out;
+  }
+
+  /**
+   * [count] distinct approved questions: unseen first, then seen; difficulty
+   * null = any level. Never returns duplicates (excludeIds grows as it picks).
+   */
+  async pickEligible({ topicIds, difficulty = null, language, count, excludeIds = [], seenIds = [] }) {
+    const fresh = await this.pick({ topicIds, difficulty, language, count, excludeIds: [...excludeIds, ...seenIds], eligibleOnly: true });
+    if (fresh.length >= count) return fresh;
+    const again = await this.pick({
+      topicIds, difficulty, language, count: count - fresh.length,
+      excludeIds: [...excludeIds, ...fresh.map((q) => q.bankId)], eligibleOnly: true,
+    });
+    return [...fresh, ...again];
+  }
+
+  // ── Moderation ────────────────────────────────────────────────────────────
+
+  /** Admin queue page. Bank records hold no user data. */
+  async listForReview({ status = 'pending', page = 1, pageSize = 20 }) {
+    const q = { status };
+    const [total, items] = await Promise.all([
+      this.bank.countDocuments(q),
+      this.bank.find(q).sort({ reportCount: -1, createdAt: -1 }).skip((page - 1) * pageSize).limit(pageSize).toArray(),
+    ]);
+    return { total, page, pageSize, items };
+  }
+
+  /** approve / reject; an admin may fix the answer key at the same time. */
+  async review(id, { action, correctIndex = null, reviewer }) {
+    const doc = await this.bank.findOne({ _id: id });
+    if (!doc) return null;
+    const set = { status: action === 'approve' ? 'approved' : 'rejected', reviewedAt: new Date(), reviewedBy: reviewer };
+    if (correctIndex !== null) {
+      if (correctIndex < 0 || correctIndex >= doc.options.length) throw new Error('correctIndex out of range');
+      set.correctIndex = correctIndex;
+    }
+    await this.bank.updateOne({ _id: id }, { $set: set });
+    return { ...doc, ...set };
+  }
+
+  /**
+   * Called after a student report: [threshold] distinct reports pull an
+   * approved question back to pending until an admin looks at it.
+   */
+  async noteReport(id, reportCount, threshold = 3) {
+    const set = { reportCount };
+    await this.bank.updateOne({ _id: id }, { $set: set });
+    if (reportCount >= threshold) {
+      await this.bank.updateOne({ _id: id, status: 'approved' }, { $set: { status: 'pending' }, $addToSet: { qualityIssues: 'reported' } });
+    }
+  }
+}
+
+/** Eligible for shared mock tests: approved only (legacy rows need `npm run bank-moderation`). */
+export const ELIGIBLE = { status: 'approved' };
+const NOT_REJECTED = { status: { $ne: 'rejected' } };
+
+/** Normalised question text for near-duplicate detection. */
+export function textKey(text) {
+  return String(text ?? '').toLowerCase().replace(/[\s\p{P}]+/gu, ' ').trim();
+}
+
+/**
+ * Structural quality checks run before a question can be shared. Content
+ * correctness was already checked by the generator (validation.status).
+ */
+export function qualityIssues(q, language) {
+  const issues = [];
+  const text = String(q.question ?? '').trim();
+  if (text.length < 10) issues.push('question_too_short');
+  if (!Array.isArray(q.options) || q.options.length < 2) issues.push('options_missing');
+  else {
+    if (q.options.some((o) => !String(o ?? '').trim())) issues.push('empty_option');
+    if (new Set(q.options.map((o) => textKey(o))).size !== q.options.length) issues.push('duplicate_options');
+    if (!Number.isInteger(q.correctIndex) || q.correctIndex < 0 || q.correctIndex >= q.options.length) issues.push('bad_answer_key');
+  }
+  if (!String(q.explanation ?? '').trim()) issues.push('no_explanation');
+  if (!['easy', 'medium', 'hard'].includes(q.difficulty)) issues.push('bad_difficulty');
+  if (!q.topicId) issues.push('no_topic');
+  // Language match: Hindi needs Devanagari; English must not be mostly Devanagari.
+  const deva = (text.match(/[ऀ-ॿ]/g) ?? []).length;
+  if (language === 'hi' && deva === 0) issues.push('language_mismatch');
+  if (language === 'en' && deva > text.length / 3) issues.push('language_mismatch');
+  return issues;
+}
+
+function bankDoc(q, { examId, language, model, now }) {
+  return {
       _id: crypto.randomUUID(),
       fingerprint: fingerprint(language, q),
       source: 'ai',
@@ -120,21 +273,7 @@ export class QuestionBank {
       tip: q.tip ?? null,
       wrongReasons: q.wrongReasons ?? null,
       createdAt: now,
-    }));
-    if (docs.length) {
-      try {
-        await this.bank.insertMany(docs, { ordered: false });
-      } catch (err) {
-        // Duplicate fingerprints are expected (same question generated twice).
-        if (err?.code !== 11000 && !err?.writeErrors?.every?.((e) => e.code === 11000)) throw err;
-      }
-    }
-    return docs.map((d, i) => ({ ...questions[i], bankId: d._id }));
-  }
-
-  count(filter = {}) {
-    return this.bank.countDocuments(filter);
-  }
+  };
 }
 
 /** Same question text + options in the same language = same question. */
@@ -151,6 +290,7 @@ function fromBankDoc(d) {
     id: crypto.randomUUID(), // per-session id; bankId links back to the bank
     bankId: d._id,
     topicId: d.topicId,
+    subjectId: d.subjectId ?? null,
     nodeId: d.nodeId ?? null,
     validation: d.validation ?? null,
     difficulty: d.difficulty,

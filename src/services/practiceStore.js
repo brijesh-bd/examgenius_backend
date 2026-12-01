@@ -17,7 +17,7 @@ export class PracticeStore {
 
   // ── Sessions ──────────────────────────────────────────────────────────────
 
-  async createSession({ userId, exam, subjects, topics, difficulty, requestedCount, questions, isPreview, retryOf = null, setId = null, questionSource = null }) {
+  async createSession({ userId, exam, subjects, topics, difficulty, requestedCount, questions, isPreview, retryOf = null, setId = null, questionSource = null, timeLimitSeconds = undefined, mock = null }) {
     const session = {
       _id: crypto.randomUUID(),
       userId,
@@ -31,7 +31,12 @@ export class PracticeStore {
       retryOf,
       setId, // Library set this test belongs to (null for partial retries)
       questionSource, // "bank" | "ai" (null for retries / older sets)
-      timeLimitSeconds: questions.length ? questions.length * this.cfg.secondsPerQuestion : null,
+      timeLimitSeconds:
+        timeLimitSeconds !== undefined
+          ? timeLimitSeconds
+          : questions.length ? questions.length * this.cfg.secondsPerQuestion : null,
+      // Mock tests: { kind, sections, marking, patternSource }; null for practice.
+      mock,
       questions,
       createdAt: new Date(),
     };
@@ -41,6 +46,35 @@ export class PracticeStore {
 
   findSession(userId, sessionId) {
     return this.sessions.findOne({ _id: sessionId, userId });
+  }
+
+  /**
+   * Autosave of a running mock test (answers, review marks, visited, time
+   * left). Ignored once the test is submitted. Returns false if not found.
+   */
+  async saveProgress(userId, sessionId, progress) {
+    if (await this.findResultBySession(userId, sessionId)) return false;
+    const { matchedCount } = await this.sessions.updateOne(
+      { _id: sessionId, userId, mock: { $ne: null } },
+      { $set: { progress: { ...progress, savedAt: new Date() } } },
+    );
+    return matchedCount > 0;
+  }
+
+  /** Latest unsubmitted mock test of this exam with time left (resume). */
+  async findActiveMock(userId, examId, maxAgeHours = 48) {
+    const since = new Date(Date.now() - maxAgeHours * 3600_000);
+    const rows = await this.sessions
+      .find({ userId, examId, mock: { $ne: null }, createdAt: { $gte: since } })
+      .sort({ createdAt: -1 })
+      .limit(5)
+      .toArray();
+    for (const s of rows) {
+      if (await this.findResultBySession(userId, s._id)) continue;
+      const left = s.progress?.remainingSeconds ?? s.timeLimitSeconds;
+      if (left == null || left > 0) return s;
+    }
+    return null;
   }
 
   // ── Results ───────────────────────────────────────────────────────────────
@@ -146,13 +180,31 @@ export function scoreSession(session, answers, { correctMark = 1, negativeMark =
   let correct = 0;
   let incorrect = 0;
   const topicTotals = new Map();
+  const subjectTotals = new Map();
   const reviews = [];
+  let score = 0;
+  let maxScore = 0;
 
   for (const q of session.questions) {
     let picked = answers?.[q.id];
     if (!Number.isInteger(picked) || picked < 0 || picked >= q.options.length) picked = null;
     const ok = picked === q.correctIndex;
     if (picked !== null) ok ? correct++ : incorrect++;
+    // Per-question marks (mock tests, from the exam pattern) or the default scheme.
+    const plus = q.marks ?? correctMark;
+    const minus = q.negative ?? negativeMark;
+    maxScore += plus;
+    if (picked !== null) score += ok ? plus : -minus;
+    if (q.subjectId) {
+      const sj = subjectTotals.get(q.subjectId) ??
+        { subjectId: q.subjectId, subjectName: q.subjectName ?? q.subjectId, total: 0, correct: 0, incorrect: 0, score: 0, maxScore: 0 };
+      sj.total++;
+      sj.maxScore += plus;
+      if (picked !== null) {
+        if (ok) { sj.correct++; sj.score += plus; } else { sj.incorrect++; sj.score -= minus; }
+      }
+      subjectTotals.set(q.subjectId, sj);
+    }
 
     const t = topicTotals.get(q.topicId) ?? { topicId: q.topicId, topicName: q.topicName, total: 0, correct: 0 };
     t.total++;
@@ -174,8 +226,14 @@ export function scoreSession(session, answers, { correctMark = 1, negativeMark =
       concept: q.concept ?? null,
       tip: q.tip ?? null,
       wrongReason: picked !== null && !ok ? (q.wrongReasons?.[picked] ?? null) : null,
+      subjectId: q.subjectId ?? null,
+      subjectName: q.subjectName ?? null,
+      section: q.section ?? null,
+      marks: q.marks ?? null,
+      negative: q.negative ?? null,
     });
   }
+  const round2 = (x) => Math.round(x * 100) / 100;
 
   const total = session.questions.length;
   const attempted = correct + incorrect;
@@ -189,11 +247,13 @@ export function scoreSession(session, answers, { correctMark = 1, negativeMark =
     correct,
     incorrect,
     unattempted: total - attempted,
-    score: correct * correctMark - incorrect * negativeMark,
-    maxScore: total * correctMark,
+    score: round2(score),
+    maxScore: round2(maxScore),
     accuracy: attempted === 0 ? 0 : correct / attempted,
     reviews,
     topicStats: [...topicTotals.values()],
+    subjectStats: [...subjectTotals.values()].map((x) => ({ ...x, score: round2(x.score), maxScore: round2(x.maxScore) })),
+    mockKind: session.mock?.kind ?? null,
   };
 }
 
@@ -213,11 +273,18 @@ export function toPublicSession(s) {
     timeLimitSeconds: s.timeLimitSeconds,
     isPreview: s.isPreview,
     questionSource: s.questionSource ?? null,
+    // Mock tests only: kind, sections and marking (never answers).
+    mock: s.mock ?? null,
+    // Saved state of an interrupted mock test (resume).
+    progress: s.progress ?? null,
     questions: s.questions.map((q) => ({
       id: q.id,
       topicId: q.topicId,
       topicName: q.topicName,
       nodeId: q.nodeId ?? null,
+      ...(q.subjectId ? { subjectId: q.subjectId, subjectName: q.subjectName ?? null } : {}),
+      ...(q.section ? { section: q.section } : {}),
+      ...(q.marks != null ? { marks: q.marks, negative: q.negative ?? 0 } : {}),
       question: q.question,
       options: q.options,
     })),
@@ -244,6 +311,8 @@ export function toPublicResult(r) {
     autoSubmitted: r.autoSubmitted,
     reviews: r.reviews,
     topicStats: r.topicStats,
+    subjectStats: r.subjectStats ?? [],
+    mockKind: r.mockKind ?? null,
   };
 }
 

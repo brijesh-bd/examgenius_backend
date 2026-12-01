@@ -42,6 +42,11 @@ export async function connectDb({ uri, db: dbName }) {
     topicSummaries: db.collection('topic_summaries'),
     // Shared complete notes (services/notesCache.js), _id = notes cache key.
     notesCache: db.collection('notes_cache'),
+    // Student reports on shared bank questions (private; never copied to the bank).
+    questionReports: db.collection('question_reports'),
+    // Quick Revision: shared validated copies + per-student progress / Library entries.
+    revisionContent: db.collection('revision_content'),
+    revisionProgress: db.collection('revision_progress'),
   };
 
   await Promise.all([
@@ -57,6 +62,19 @@ export async function connectDb({ uri, db: dbName }) {
     collections.saved.createIndex({ userId: 1, savedAt: -1 }),
     collections.questionBank.createIndex({ topicId: 1, difficulty: 1, language: 1 }),
     collections.questionBank.createIndex({ fingerprint: 1 }, { unique: true }),
+    // Mock tests: approved pool per topic/language/level; moderation queue; near-duplicates.
+    collections.questionBank.createIndex({ status: 1, language: 1, topicId: 1, difficulty: 1 }),
+    collections.questionBank.createIndex({ status: 1, reportCount: -1, createdAt: -1 }),
+    collections.questionBank.createIndex({ language: 1, textKey: 1 }),
+    collections.questionReports.createIndex({ bankId: 1, userId: 1 }, { unique: true }),
+    collections.revisionContent.createIndex({ key: 1, version: -1 }, { unique: true }),
+    collections.revisionContent.createIndex({ key: 1, status: 1, version: -1 }),
+    collections.revisionContent.createIndex({ status: 1, createdAt: -1 }),
+    collections.revisionProgress.createIndex({ userId: 1, examId: 1, itemId: 1, language: 1 }, { unique: true }),
+    collections.revisionProgress.createIndex({ userId: 1, category: 1, viewedAt: -1 }),
+    collections.revisionProgress.createIndex({ userId: 1, viewedAt: -1 }),
+    collections.practiceSets.createIndex({ userId: 1, category: 1, kind: 1, examId: 1, createdAt: -1 }),
+    collections.sessions.createIndex({ userId: 1, examId: 1, createdAt: -1 }, { partialFilterExpression: { mock: { $type: 'object' } } }),
     collections.questionBank.createIndex(
       { nodeId: 1, difficulty: 1, language: 1 },
       { partialFilterExpression: { nodeId: { $type: 'string' } } },
