@@ -22,7 +22,7 @@ export function registerNotesStream(api, deps) {
   /** cacheKey → { promise, listeners, lastPartial } — one AI generation per topic at a time. */
   const jobs = new Map();
 
-  function startJob(cacheKey, exam, target, language) {
+  function startJob(cacheKey, exam, target, language, variant = 'standard') {
     const job = { listeners: new Set(), lastPartial: null };
     job.promise = (async () => {
       // Start on the next tick, after the starting request attached its listener.
@@ -38,6 +38,7 @@ export function registerNotesStream(api, deps) {
           subjectGuide: target.subjectGuide,
           coverage: 'complete',
           sections: NOTE_SECTIONS,
+          variant,
         },
         {
           onPartial: (content) => {
@@ -49,7 +50,8 @@ export function registerNotesStream(api, deps) {
       // "Study next" always comes from the syllabus (real ids), never the AI.
       const content = { ...r.content, nextTopics: target.nextTopics };
       const t = Date.now();
-      if (notesCache) {
+      // Personalised notes never touch the shared Standard Notes cache.
+      if (notesCache && variant === 'standard') {
         await notesCache.put(cacheKey, {
           examId: exam.id,
           targetId: target.targetId,
@@ -104,13 +106,16 @@ export function registerNotesStream(api, deps) {
         timing.dbMs += Date.now() - t;
       }
     };
-    const cacheKey = NotesCache.key({
+    const variant = body.variant ?? 'standard';
+    const sharedKey = NotesCache.key({
       examId: exam.id,
       targetId: target.targetId,
       language,
       coverage: 'complete',
       syllabusVersion: target.syllabusVersion,
     });
+    // Personalised: this student's own key (and AI job), never the shared one.
+    const cacheKey = variant === 'standard' ? sharedKey : `p:${userId}:${variant}:${sharedKey}`;
     const save = (content, model) =>
       notes.create({
         userId,
@@ -125,7 +130,7 @@ export function registerNotesStream(api, deps) {
         sections: NOTE_SECTIONS,
         content,
         model,
-        extra: { ...target.extra, coverage: 'complete', cacheKey },
+        extra: { ...target.extra, coverage: 'complete', cacheKey, variant, personalized: variant !== 'standard' },
       });
     const finish = (note, source, usage = null) => {
       timing.totalMs = Date.now() - started;
@@ -145,7 +150,7 @@ export function registerNotesStream(api, deps) {
       if (!regenerate) {
         const own = await db(() => notes.findByCacheKey(userId, cacheKey));
         if (own) return finish(own, 'saved');
-        const shared = notesCache ? await db(() => notesCache.get(cacheKey)) : null;
+        const shared = notesCache && variant === 'standard' ? await db(() => notesCache.get(cacheKey)) : null;
         if (shared) {
           const { note } = await db(() => save(shared.content, shared.model));
           return finish(note, 'cache');
@@ -155,7 +160,7 @@ export function registerNotesStream(api, deps) {
 
       let job = jobs.get(cacheKey);
       const joined = Boolean(job);
-      if (!job) job = startJob(cacheKey, exam, target, language);
+      if (!job) job = startJob(cacheKey, exam, target, language, variant);
       send('status', { stage: 'generating', joined });
       if (job.lastPartial) send('partial', { content: job.lastPartial });
       const listener = (content) => send('partial', { content });

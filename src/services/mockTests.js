@@ -60,8 +60,8 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
   }
 
   /** Approved questions for these topics: { total, easy, medium, hard }. */
-  async function countFor(topicIds, language, counts = null) {
-    const map = counts ?? (await bank.eligibleCounts({ topicIds, language }));
+  async function countFor(topicIds, language, counts = null, examId = null) {
+    const map = counts ?? (await bank.eligibleCounts({ topicIds, language, examId }));
     const sum = { total: 0, easy: 0, medium: 0, hard: 0 };
     for (const id of topicIds) {
       const c = map.get(id);
@@ -75,14 +75,14 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
    * Picks [count] distinct questions for [topicIds]: the level plan first,
    * then any level for a mixed test that is short on one level.
    */
-  async function pickFor({ topicIds, difficulty, language, count, excludeIds, seenIds }) {
+  async function pickFor({ topicIds, difficulty, language, count, excludeIds, seenIds, examId = null }) {
     const picked = [];
     const exclude = () => [...excludeIds, ...picked.map((q) => q.bankId)];
     for (const [level, n] of levelPlan(difficulty, count)) {
-      picked.push(...(await bank.pickEligible({ topicIds, difficulty: level, language, count: n, excludeIds: exclude(), seenIds })));
+      picked.push(...(await bank.pickEligible({ topicIds, difficulty: level, language, count: n, excludeIds: exclude(), seenIds, examId })));
     }
     if (difficulty === 'mixed' && picked.length < count) {
-      picked.push(...(await bank.pickEligible({ topicIds, language, count: count - picked.length, excludeIds: exclude(), seenIds })));
+      picked.push(...(await bank.pickEligible({ topicIds, language, count: count - picked.length, excludeIds: exclude(), seenIds, examId })));
     }
     return picked;
   }
@@ -98,7 +98,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
     const exam = examOr404(q.examId);
     const subjects = subjectsOf(exam);
     const allTopicIds = subjects.flatMap((s) => s.topics.map((t) => t.id));
-    const counts = await bank.eligibleCounts({ topicIds: allTopicIds, language: q.language });
+    const counts = await bank.eligibleCounts({ topicIds: allTopicIds, language: q.language, examId: exam.id });
     const subjectRows = await Promise.all(
       subjects.map(async (s) => ({
         id: s.id,
@@ -197,7 +197,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
       const perSection = [];
       for (const sec of pattern.sections) {
         const subject = subjectById.get(sec.subjectId);
-        const sum = await countFor(subject.topics.map((t) => t.id), body.language);
+        const sum = await countFor(subject.topics.map((t) => t.id), body.language, null, exam.id);
         perSection.push({ name: sec.name, subjectId: sec.subjectId, requested: sec.questions, available: sum.total });
       }
       if (perSection.some((s) => s.available < s.requested)) {
@@ -217,6 +217,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
           count: sec.questions,
           excludeIds: questions.map((q) => q.bankId),
           seenIds,
+          examId: exam.id,
         });
         if (picked.length < sec.questions) throw insufficient({ kind: 'full', requested: pattern.totalQuestions, available: questions.length + picked.length, sections: perSection });
         questions.push(...picked.map((q) => tag(q, subject, { marks: sec.marksPerQuestion, negative: sec.negativePerQuestion }, sec.name)));
@@ -248,7 +249,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
       }
       if (topicIds.some((id) => !topicInfo.has(id))) throw httpError(400, 'Unknown chapter for this exam');
       const count = body.count ?? 25;
-      const sum = await countFor(topicIds, body.language);
+      const sum = await countFor(topicIds, body.language, null, exam.id);
       const have = usable(sum, body.difficulty);
       if (have < count && !(body.acceptAvailable && have >= MOCK_LIMITS.minCount)) {
         throw insufficient({ kind: body.kind, requested: count, available: have, byLevel: sum });
@@ -264,7 +265,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
       let remaining = target;
       for (const [i, [sid, ids]] of groups.entries()) {
         const share = i === groups.length - 1 ? remaining : Math.round((target * ids.length) / topicIds.length);
-        const picked = await pickFor({ topicIds: ids, difficulty: body.difficulty, language: body.language, count: share, excludeIds: questions.map((q) => q.bankId), seenIds });
+        const picked = await pickFor({ topicIds: ids, difficulty: body.difficulty, language: body.language, count: share, excludeIds: questions.map((q) => q.bankId), seenIds, examId: exam.id });
         const subject = subjectById.get(sid);
         const marking = subjectMarking(exam, sid) ?? practiceMarking;
         questions.push(...picked.map((q) => tag(q, subject, marking)));
@@ -272,7 +273,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
       }
       // A subject came up short: top up from the whole selection.
       if (questions.length < target) {
-        const more = await pickFor({ topicIds, difficulty: body.difficulty, language: body.language, count: target - questions.length, excludeIds: questions.map((q) => q.bankId), seenIds });
+        const more = await pickFor({ topicIds, difficulty: body.difficulty, language: body.language, count: target - questions.length, excludeIds: questions.map((q) => q.bankId), seenIds, examId: exam.id });
         for (const q of more) {
           const subject = topicInfo.get(q.topicId).subject;
           questions.push(tag(q, subject, subjectMarking(exam, subject.id) ?? practiceMarking));

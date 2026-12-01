@@ -222,6 +222,8 @@ export function toPublicNote(n, { withContent = true } = {}) {
     personalNote: n.personalNote ?? '',
     // Outline section notes (null for single-topic notes).
     kind: n.kind ?? 'topic',
+    // 'standard' = shared Standard Notes; others = this student's personalised copy.
+    variant: n.variant ?? 'standard',
     outlineUnitId: n.outlineUnitId ?? null,
     chapterId: n.chapterId ?? null,
     sectionId: n.sectionId ?? null,

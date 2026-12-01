@@ -17,7 +17,7 @@ export class PracticeStore {
 
   // ── Sessions ──────────────────────────────────────────────────────────────
 
-  async createSession({ userId, exam, subjects, topics, difficulty, requestedCount, questions, isPreview, retryOf = null, setId = null, questionSource = null, timeLimitSeconds = undefined, mock = null }) {
+  async createSession({ userId, exam, subjects, topics, difficulty, requestedCount, questions, isPreview, retryOf = null, setId = null, questionSource = null, timeLimitSeconds = undefined, mock = null, learn = null }) {
     const session = {
       _id: crypto.randomUUID(),
       userId,
@@ -37,6 +37,8 @@ export class PracticeStore {
           : questions.length ? questions.length * this.cfg.secondsPerQuestion : null,
       // Mock tests: { kind, sections, marking, patternSource }; null for practice.
       mock,
+      // Learning practice: { mode, stage, language, answers, finishedAt }; null otherwise.
+      ...(learn ? { learn } : {}),
       questions,
       createdAt: new Date(),
     };

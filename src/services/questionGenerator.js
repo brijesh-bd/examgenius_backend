@@ -131,7 +131,7 @@ export class GeminiQuestionGenerator {
     this.log = log;
   }
 
-  buildPrompt({ exam, topics, difficulty, count, language }) {
+  buildPrompt({ exam, stage = null, topics, difficulty, count, language }) {
     const topicList = topics
       .map((t) => {
         const head = `- ${t.id}: ${t.name} (${t.subjectName})`;
@@ -148,7 +148,8 @@ export class GeminiQuestionGenerator {
         : 'Write everything in clear, simple English.';
     return `Exam: ${exam.name}${exam.scheme ? `
 Exam pattern (official notice): ${exam.scheme}` : ''}
-Difficulty: ${difficulty} — ${LEVEL_GUIDE[difficulty]}.
+${stage ? `Exam stage: ${stage.name}. Set every question at the level, speed and pattern of THIS stage of ${exam.name}${stage.verified ? '' : ' (stage pattern not officially verified: follow the stage name only, invent no pattern figures)'}. Difficulty below is relative to this stage, not to school level.
+` : ''}Difficulty: ${difficulty} — ${LEVEL_GUIDE[difficulty]}.
 Number of questions: ${count}
 Spread the questions evenly across these syllabus topics:
 ${topicList}

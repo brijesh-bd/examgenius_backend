@@ -63,7 +63,7 @@ test('cache key changes with language, syllabus version and prompt version', () 
   assert.notEqual(k(), k({ language: 'hi' }));
   assert.notEqual(k(), k({ syllabusVersion: 2 }));
   assert.notEqual(k(), k({ examId: 'rrb_alp' }));
-  assert.equal(NOTES_PROMPT_VERSION, 4);
+  assert.equal(NOTES_PROMPT_VERSION, 5);
 });
 
 // ── Gemini stream client ─────────────────────────────────────────────────────
@@ -393,4 +393,55 @@ test('progress: nodes with SAVED notes per exam × subject; failures not counted
   assert.deepEqual((await get('a', '/notes/progress/rrb_group_d/reasoning')).json.nodes, []);
   assert.equal((await get('a', '/notes/progress/rrb_group_d/nope')).status, 404);
   assert.equal((await fetch(`${base}/notes/progress/rrb_group_d/general_science`)).status, 401);
+});
+
+// ── M3: personalised notes, heading levels, repetition ──────────────────────
+test('personalised notes: own AI copy and own quota; shared Standard Notes untouched', async () => {
+  const sharedBefore = await db.notesCache.find({}).toArray();
+  const calls = fake.calls;
+  const quota = await db.aiGenerationLog.countDocuments({});
+  // Student b already has the standard note; a "short" variant is a separate request.
+  const r = await stream('b', req('variant-short-b-0001', { variant: 'short' }));
+  assert.equal(done(r).source, 'ai');
+  assert.equal(done(r).note.variant, 'short');
+  assert.equal(fake.calls, calls + 1);
+  assert.equal(fake.requests.at(-1).variant, 'short');
+  assert.equal(await db.aiGenerationLog.countDocuments({}), quota + 1, 'counts like any AI generation');
+  assert.deepEqual(await db.notesCache.find({}).toArray(), sharedBefore, 'shared cache neither read nor overwritten');
+  // Same student, same variant → their saved copy. Another student never gets it.
+  assert.equal(done(await stream('b', req('variant-short-b-0002', { variant: 'short' }))).source, 'saved');
+  const other = await stream('c', req('variant-short-c-0001', { variant: 'short' }));
+  assert.equal(done(other).source, 'ai');
+  // Standard request still served from the shared copy.
+  assert.equal(done(await stream('c', req('variant-std-c-0001'))).source, 'cache');
+});
+
+test('prompt v5: variant style only in the user part; heading hierarchy, examples and no-repetition rules', () => {
+  const user = completeUserPrompt({ exam: { name: 'SSC CGL' }, subject: { name: 'Hindi' }, topic: { name: 'संधि' }, language: 'hi', variant: 'exam_focused' });
+  assert.ok(user.startsWith('STYLE: EXAM-FOCUSED NOTES'));
+  assert.ok(!completeUserPrompt({ exam: { name: 'x' }, subject: { name: 'y' }, topic: { name: 'z' }, language: 'en' }).includes('STYLE:'));
+  const sys = completeSystemPrompt('');
+  for (const s of ['HEADING HIERARCHY', 'दीर्घ स्वर संधि', '"#####', 'EXAMPLES (high priority', 'NO REPETITION', 'A summary, not a copy']) {
+    assert.ok(sys.includes(s), s);
+  }
+});
+
+test('bold-only lines become sub-headings; labels stay; repeated passages are removed but no section is emptied', async () => {
+  const { tidyText, removeRepetition } = await import('../src/services/notesGenerator.js');
+  assert.equal(tidyText('**दीर्घ स्वर संधि**\nजब दो सवर्ण स्वर मिलते हैं।'), '#### दीर्घ स्वर संधि\nजब दो सवर्ण स्वर मिलते हैं।');
+  assert.equal(tidyText('**Definition:**\ntext'), '**Definition:**\ntext');
+  assert.equal(tidyText('a **bold** word'), 'a **bold** word');
+  const long = 'A repeated passage that explains the whole rule in detail so that it is long enough to count as repetition, with a worked example and an exam point.';
+  const c = removeRepetition({
+    explanation: [{ body: `${long}\n\nFirst only.` }, { body: `${long}\n\nSecond only.` }, { body: long }],
+    examples: [{ problem: 'हिम + आलय' }, { problem: 'हिम  +  आलय' }, { problem: 'विद्या + आलय' }],
+    concepts: [{ term: 'संधि' }, { term: 'संधि' }],
+    formulas: [], keyPoints: [long, 'k'], quickRevision: ['r', 'r'], tips: [], mistakes: [],
+  });
+  assert.equal(c.explanation[1].body, 'Second only.');
+  assert.equal(c.explanation[2].body, long, 'a section is never emptied');
+  assert.equal(c.examples.length, 2);
+  assert.equal(c.concepts.length, 1);
+  assert.deepEqual(c.quickRevision, ['r']);
+  assert.deepEqual(c.keyPoints, ['k'], 'summary lines may not copy long passages');
 });

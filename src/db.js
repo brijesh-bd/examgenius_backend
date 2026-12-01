@@ -47,6 +47,10 @@ export async function connectDb({ uri, db: dbName }) {
     // Quick Revision: shared validated copies + per-student progress / Library entries.
     revisionContent: db.collection('revision_content'),
     revisionProgress: db.collection('revision_progress'),
+    // Question-pool capacity / difficulty distribution (services/bankPools.js), _id = scope.
+    poolConfig: db.collection('pool_config'),
+    // Per student × canonical question: attempts, last status, bookmark (services/learnPractice.js).
+    userQuestionHistory: db.collection('user_question_history'),
   };
 
   await Promise.all([
@@ -66,6 +70,13 @@ export async function connectDb({ uri, db: dbName }) {
     collections.questionBank.createIndex({ status: 1, language: 1, topicId: 1, difficulty: 1 }),
     collections.questionBank.createIndex({ status: 1, reportCount: -1, createdAt: -1 }),
     collections.questionBank.createIndex({ language: 1, textKey: 1 }),
+    collections.userQuestionHistory.createIndex({ userId: 1, examId: 1, lastStatus: 1 }),
+    collections.userQuestionHistory.createIndex({ userId: 1, examId: 1, bookmarked: 1 }),
+    collections.userQuestionHistory.createIndex({ userId: 1, examId: 1, topicId: 1 }),
+    collections.userQuestionHistory.createIndex({ userId: 1, bankId: 1 }),
+    // Exam-wise pools (strict examIds filter) and capacity counts.
+    collections.questionBank.createIndex({ examIds: 1, status: 1, language: 1, topicId: 1, difficulty: 1, stage: 1 }),
+    collections.questionBank.createIndex({ status: 1, duplicateOf: 1, topicId: 1, language: 1, difficulty: 1 }),
     collections.questionReports.createIndex({ bankId: 1, userId: 1 }, { unique: true }),
     collections.revisionContent.createIndex({ key: 1, version: -1 }, { unique: true }),
     collections.revisionContent.createIndex({ key: 1, status: 1, version: -1 }),

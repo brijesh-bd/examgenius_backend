@@ -16,7 +16,8 @@
     "banking-coverage": "node scripts/banking-coverage-report.js",
     "syllabus-audit": "node scripts/syllabus-audit.js",
     "syllabus-backup": "node scripts/syllabus-backup.js",
-    "bank-moderation": "node scripts/bank-moderation.js"
+    "bank-moderation": "node scripts/bank-moderation.js",
+    "bank-exam-mapping": "node scripts/bank-exam-mapping.js"
   },
   "type": "module",
   "dependencies": {

@@ -33,11 +33,11 @@ export class QuestionBank {
    * Up to [count] unseen AI questions for these topics/level/language,
    * spread across the requested topics as evenly as the bank allows.
    */
-  async pick({ topicIds, nodeIds = null, difficulty, language, count, excludeIds = [], eligibleOnly = false }) {
+  async pick({ topicIds, nodeIds = null, difficulty, language, count, excludeIds = [], eligibleOnly = false, examId = null, stage = null }) {
     if (count <= 0 || topicIds.length === 0) return [];
     // Practice keeps its old pool (minus rejected); mock tests use approved only.
-    const base = { language, source: 'ai', _id: { $nin: excludeIds }, ...(eligibleOnly ? ELIGIBLE : NOT_REJECTED) };
-    if (difficulty) base.difficulty = difficulty;
+    const base = { language, source: 'ai', _id: { $nin: excludeIds }, ...(eligibleOnly ? ELIGIBLE : NOT_REJECTED), ...scopeFilter({ examId, stage }) };
+    if (difficulty && difficulty !== 'mixed') base.difficulty = difficulty;
     // Concept-scoped sets only use questions tagged with one of those concepts.
     if (nodeIds) base.nodeId = { $in: nodeIds };
     const perTopic = Math.ceil(count / topicIds.length);
@@ -67,8 +67,9 @@ export class QuestionBank {
    * Stored questions matching the filters: `total`, and `unseen` (not in
    * this student's recent tests). Used to check a bank set BEFORE creating it.
    */
-  async availability({ topicIds, nodeIds = null, difficulty, language, seenIds = [] }) {
-    const match = { difficulty, language, source: 'ai', topicId: { $in: topicIds }, ...NOT_REJECTED };
+  async availability({ topicIds, nodeIds = null, difficulty, language, seenIds = [], examId = null, stage = null }) {
+    const match = { language, source: 'ai', topicId: { $in: topicIds }, ...NOT_REJECTED, ...scopeFilter({ examId, stage }) };
+    if (difficulty && difficulty !== 'mixed') match.difficulty = difficulty;
     if (nodeIds) match.nodeId = { $in: nodeIds };
     const [total, seen] = await Promise.all([
       this.bank.countDocuments(match),
@@ -81,14 +82,16 @@ export class QuestionBank {
    * A full bank set: unseen questions first; when those run out, questions
    * the student has met before (never more than the bank holds).
    */
-  async pickSet({ topicIds, nodeIds = null, difficulty, language, count, seenIds = [] }) {
-    const fresh = await this.pick({ topicIds, nodeIds, difficulty, language, count, excludeIds: seenIds });
+  async pickSet({ topicIds, nodeIds = null, difficulty, language, count, seenIds = [], examId = null, stage = null }) {
+    const fresh = await this.pick({ topicIds, nodeIds, difficulty, language, count, excludeIds: seenIds, examId, stage });
     if (fresh.length >= count) return fresh;
     const again = await this.pick({
       topicIds,
       nodeIds,
       difficulty,
       language,
+      examId,
+      stage,
       count: count - fresh.length,
       excludeIds: fresh.map((q) => q.bankId),
     });
@@ -99,7 +102,15 @@ export class QuestionBank {
    * Stores AI questions (skipping duplicates) and returns them with their
    * `bankId`, ready to put into a session.
    */
-  async add(questions, { examId, language, model, subjectOf = () => null }) {
+  async add(questions, { examId, language, model, subjectOf = () => null, examsOf = () => [examId], stage = null, pools = null }) {
+    if (!pools) return this.#add(questions, { examId, language, model, subjectOf, examsOf, stage });
+    // Capacity recheck: count + insert under the pool locks, so parallel
+    // generations never approve past a pool's target.
+    const keys = questions.map((q) => pools.constructor.lockKey({ topicId: q.topicId, language, difficulty: q.difficulty }));
+    return pools.withLock(keys, () => this.#add(questions, { examId, language, model, subjectOf, examsOf, stage, pools }));
+  }
+
+  async #add(questions, { examId, language, model, subjectOf, examsOf, stage, pools = null }) {
     const now = new Date();
     // Near-duplicates: same question text in the same language (options may differ).
     const keys = questions.map((q) => textKey(q.question));
@@ -108,14 +119,33 @@ export class QuestionBank {
         .find({ language, textKey: { $in: keys } }, { projection: { textKey: 1 } })
         .toArray()).map((d) => [d.textKey, d._id]),
     );
+    // Free room per pool (topic × language × difficulty), from the database.
+    const room = new Map();
+    if (pools) {
+      for (const q of questions) {
+        const k = `${q.topicId}|${q.difficulty}`;
+        if (room.has(k)) continue;
+        const r = await pools.room({ topicId: q.topicId, language, difficulty: q.difficulty }, q.subjectId ?? subjectOf(q.topicId));
+        room.set(k, r.room);
+      }
+    }
     const docs = questions.map((q, i) => {
       const issues = qualityIssues(q, language);
       if (q.validation?.status !== 'passed') issues.push('not_validated');
       const duplicateOf = twins.get(keys[i]) ?? null;
       if (duplicateOf) issues.push('near_duplicate');
+      // Pool full: keep the question, but for admin review (never auto-approved past target).
+      const k = `${q.topicId}|${q.difficulty}`;
+      if (!issues.length && pools) {
+        const left = room.get(k) ?? Infinity;
+        if (left <= 0) issues.push('over_capacity');
+        else room.set(k, left - 1);
+      }
       // Shared mock tests only use approved questions; anything doubtful waits for an admin.
       return {
         ...bankDoc(q, { examId, language, model, now }),
+        examIds: [...new Set([examId, ...examsOf(q.topicId)])].filter(Boolean),
+        stage,
         textKey: keys[i],
         subjectId: q.subjectId ?? subjectOf(q.topicId),
         status: issues.length ? 'pending' : 'approved',
@@ -149,10 +179,10 @@ export class QuestionBank {
    * Approved questions per topic and difficulty for one language:
    * Map topicId → { total, easy, medium, hard }.
    */
-  async eligibleCounts({ topicIds, language }) {
+  async eligibleCounts({ topicIds, language, examId = null, stage = null }) {
     const rows = await this.bank
       .aggregate([
-        { $match: { language, source: 'ai', topicId: { $in: topicIds }, ...ELIGIBLE } },
+        { $match: { language, source: 'ai', topicId: { $in: topicIds }, ...ELIGIBLE, ...scopeFilter({ examId, stage }) } },
         { $group: { _id: { t: '$topicId', d: '$difficulty' }, n: { $sum: 1 } } },
       ])
       .toArray();
@@ -170,11 +200,11 @@ export class QuestionBank {
    * [count] distinct approved questions: unseen first, then seen; difficulty
    * null = any level. Never returns duplicates (excludeIds grows as it picks).
    */
-  async pickEligible({ topicIds, difficulty = null, language, count, excludeIds = [], seenIds = [] }) {
-    const fresh = await this.pick({ topicIds, difficulty, language, count, excludeIds: [...excludeIds, ...seenIds], eligibleOnly: true });
+  async pickEligible({ topicIds, difficulty = null, language, count, excludeIds = [], seenIds = [], examId = null, stage = null }) {
+    const fresh = await this.pick({ topicIds, difficulty, language, count, excludeIds: [...excludeIds, ...seenIds], eligibleOnly: true, examId, stage });
     if (fresh.length >= count) return fresh;
     const again = await this.pick({
-      topicIds, difficulty, language, count: count - fresh.length,
+      topicIds, difficulty, language, count: count - fresh.length, examId, stage,
       excludeIds: [...excludeIds, ...fresh.map((q) => q.bankId)], eligibleOnly: true,
     });
     return [...fresh, ...again];
@@ -221,6 +251,17 @@ export class QuestionBank {
 /** Eligible for shared mock tests: approved only (legacy rows need `npm run bank-moderation`). */
 export const ELIGIBLE = { status: 'approved' };
 const NOT_REJECTED = { status: { $ne: 'rejected' } };
+
+/**
+ * Exam-wise isolation: only questions mapped to this exam (`examIds`). A stage
+ * request also accepts all-level questions (stage null / missing).
+ */
+export function scopeFilter({ examId = null, stage = null } = {}) {
+  const f = {};
+  if (examId) f.examIds = examId;
+  if (stage) f.stage = { $in: [stage, null] };
+  return f;
+}
 
 /** Normalised question text for near-duplicate detection. */
 export function textKey(text) {

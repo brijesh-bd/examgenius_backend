@@ -13,7 +13,7 @@ import { toPublicUser } from './services/userStore.js';
 import { toPublicSet } from './services/libraryStore.js';
 import { toPublicResult, toPublicSaved, toPublicSession } from './services/practiceStore.js';
 import { AiServiceError, GenerationError } from './services/questionGenerator.js';
-import { NOTE_COVERAGES, NOTE_LEVELS, NOTE_SECTIONS, validateNoteContent } from './services/notesGenerator.js';
+import { NOTE_COVERAGES, NOTE_LEVELS, NOTE_SECTIONS, NOTE_VARIANTS, validateNoteContent } from './services/notesGenerator.js';
 import { toPublicNote } from './services/notesStore.js';
 import { SectionCache, STUDENT_STATUSES, PREVIEW_STATUSES } from './services/sectionCache.js';
 import { SYLLABUS_VERSION } from './data/syllabus.js';
@@ -28,6 +28,8 @@ import { buildExamTree, walkTree } from './services/syllabusTree.js';
 import { findManifest, manifestReport } from './data/manifests/index.js';
 import { MODE_GUIDE, blocksFor, templateFor } from './data/contentTemplates.js';
 import { LimitError } from './services/subscription.js';
+import { examStages, examsForTopic } from './services/bankPools.js';
+import { registerLearnRoutes } from './services/learnPractice.js';
 import { examCatalog } from './data/examCatalog.js';
 import { BANK_SCHEMES, SSC_SCHEMES, bankExamPattern, examTreeSubjects, syllabusFor, syllabusOfNode } from './data/syllabusTrees/index.js';
 
@@ -88,6 +90,8 @@ export function createApp({
   notesCache = null,
   summaryGenerator = null,
   questionReports = null,
+  pools = null,
+  questionHistory = null,
   revisionStore = null,
   revisionGenerator = null,
   logRequests = false,
@@ -369,7 +373,9 @@ export function createApp({
       // Parents are expanded to their concepts; questions stay in that scope.
       subjectId: z.string().max(40).optional(),
       selectedNodeIds: z.array(z.string().max(120)).max(400).default([]),
-      difficulty: z.enum(['easy', 'medium', 'hard']).default('medium'),
+      difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('medium'),
+      // Exam stage id from the exam's official pattern (GET /exams/:id/stages); none = all levels.
+      stage: z.string().max(40).optional(),
       count: z.number().int().min(1).max(config.ai.maxQuestionsPerRequest).default(10),
       level: z.literal('exam').optional(),
       language: z.enum(['en', 'hi']).optional(),
@@ -501,7 +507,8 @@ export function createApp({
         topicIds: z.string().optional(),
         nodeIds: z.string().max(8000).optional(),
         subjectId: z.string().max(40).optional(),
-        difficulty: z.enum(['easy', 'medium', 'hard']).default('medium'),
+        difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('medium'),
+        stage: z.string().max(40).optional(),
         language: z.enum(['en', 'hi']).default('en'),
       })
       .parse(req.query);
@@ -518,6 +525,8 @@ export function createApp({
       difficulty: scope ? scope.difficulty : q.difficulty,
       language: q.language,
       seenIds: await bank.seenBy(req.user._id),
+      examId: exam.id,
+      stage: q.stage ?? null,
     });
     res.json({ available: avail.total, unseen: avail.unseen });
   });
@@ -537,9 +546,12 @@ export function createApp({
 
   api.post('/questions/generate', requireAuth, generateLimiter, async (req, res) => {
     const body = GenerateBody.parse(req.body);
-    const source = sourceOf(body);
+    let source = sourceOf(body);
     const exam = findExam(body.examId);
     if (!exam) throw httpError(404, 'Unknown exam');
+    // Stage comes from the exam's official pattern only; none = all levels.
+    const stage = body.stage ?? null;
+    if (stage && !examStages(exam.id).some((s) => s.id === stage)) throw httpError(400, 'Unknown stage for this exam', 'BAD_STAGE');
     const scoped = body.selectedNodeIds.length > 0 && body.mode !== 'quick';
     const scope = scoped ? conceptTopics(exam, body.selectedNodeIds, body.language ?? 'en', body.subjectId ?? null) : null;
     // Concept practice: level comes from the exam's syllabus (no student selector).
@@ -577,10 +589,40 @@ export function createApp({
 
     const language = body.language ?? 'en';
 
+    const bankScope = { examId: exam.id, stage };
+    const subjectOf = (topicId) => topicIndex(exam.id).get(topicId)?.subject.id ?? null;
+    let seenIds = source === 'bank' ? await bank.seenBy(req.user._id) : [];
+
+    // Capacity: generate only what the pools still need; the rest comes from
+    // stored questions (no AI call, no AI quota) when the bank holds enough.
+    let aiTarget = body.count;
+    let bankPart = 0;
+    let poolFull = false;
+    if (source === 'ai' && pools) {
+      const levels = difficulty === 'mixed' ? ['easy', 'medium', 'hard'] : [difficulty];
+      let room = 0;
+      for (const topicId of topicIds) {
+        for (const level of levels) {
+          room += (await pools.room({ topicId, language, difficulty: level }, subjectOf(topicId))).room;
+          if (room >= body.count) break;
+        }
+        if (room >= body.count) break;
+      }
+      if (room < body.count) {
+        seenIds = await bank.seenBy(req.user._id);
+        const avail = await bank.availability({ topicIds, nodeIds: conceptIds, difficulty, language, seenIds, ...bankScope });
+        if (avail.total >= body.count - room) {
+          aiTarget = room;
+          bankPart = body.count - room;
+          poolFull = true;
+          if (aiTarget === 0) source = 'bank';
+        }
+      }
+    }
+
     // Bank: make sure the full set exists BEFORE using a daily set.
-    const seenIds = source === 'bank' ? await bank.seenBy(req.user._id) : [];
     if (source === 'bank') {
-      const avail = await bank.availability({ topicIds, nodeIds: conceptIds, difficulty: difficulty, language, seenIds });
+      const avail = await bank.availability({ topicIds, nodeIds: conceptIds, difficulty: difficulty, language, seenIds, ...bankScope });
       if (avail.total < body.count) throw bankInsufficient(avail.total, body.count, await aiAlternative(req.user));
     }
 
@@ -594,43 +636,72 @@ export function createApp({
     let model = null;
     try {
       if (source === 'bank') {
-        questions = await bank.pickSet({ topicIds, nodeIds: conceptIds, difficulty: difficulty, language, count: body.count, seenIds });
+        questions = await bank.pickSet({ topicIds, nodeIds: conceptIds, difficulty: difficulty, language, count: body.count, seenIds, ...bankScope });
         // Never a silently smaller set (e.g. the bank changed in between).
         if (questions.length < body.count) {
           throw bankInsufficient(questions.length, body.count, await aiAlternative(req.user));
         }
         bankCount = questions.length;
       } else {
-        const generated = await questionGenerator.generate({
-          // Paper/tier pattern from the official notice, when known (SSC).
-          exam: (SSC_SCHEMES[exam.id] ?? BANK_SCHEMES[exam.id]) ? { ...exam, scheme: SSC_SCHEMES[exam.id] ?? BANK_SCHEMES[exam.id] } : exam,
-          topics,
-          difficulty: difficulty,
-          count: body.count,
-          language,
-        });
-        isPreview = generated.isPreview && generated.questions.length > 0;
-        questions = generated.isPreview
-          ? generated.questions
-          : await bank.add(generated.questions, {
+        const stageInfo = stage ? examStages(exam.id).find((s) => s.id === stage) : null;
+        // Mixed: one call per level, split by the pool's configured distribution.
+        const dist = pools
+          ? (await pools.configFor({ topicId: topicIds[0], subjectId: subjectOf(topicIds[0]) })).distribution
+          : { easy: 0.3, medium: 0.4, hard: 0.3 };
+        const plan = difficulty === 'mixed' ? splitCount(aiTarget, dist) : [[difficulty, aiTarget]];
+        const generatedAll = [];
+        let anyPreview = false;
+        for (const [level, n] of plan) {
+          if (n <= 0) continue;
+          const generated = await questionGenerator.generate({
+            // Paper/tier pattern from the official notice, when known (SSC).
+            exam: (SSC_SCHEMES[exam.id] ?? BANK_SCHEMES[exam.id]) ? { ...exam, scheme: SSC_SCHEMES[exam.id] ?? BANK_SCHEMES[exam.id] } : exam,
+            stage: stageInfo,
+            topics,
+            difficulty: level,
+            count: n,
+            language,
+          });
+          anyPreview ||= generated.isPreview;
+          model = generated.model ?? model;
+          generatedAll.push(...generated.questions);
+        }
+        isPreview = anyPreview && generatedAll.length > 0;
+        questions = anyPreview
+          ? generatedAll
+          : await bank.add(generatedAll, {
             examId: exam.id,
             language,
-            model: generated.model,
+            model,
+            stage,
+            pools,
+            // One canonical record, mapped to every exam whose syllabus has this topic.
+            examsOf: examsForTopic,
             // Subject tag for the shared bank (mock tests pick by subject).
-            subjectOf: (topicId) => topicIndex(exam.id).get(topicId)?.subject.id ?? null,
+            subjectOf,
           });
-        aiCount = generated.isPreview ? 0 : questions.length;
-        model = generated.model ?? null;
+        aiCount = anyPreview ? 0 : questions.length;
+        // Pool full: top up from stored questions (exam/stage-scoped, unseen first).
+        if (bankPart > 0 && questions.length > 0) {
+          const more = await bank.pickSet({
+            topicIds, nodeIds: conceptIds, difficulty, language, count: bankPart,
+            seenIds: [...seenIds, ...questions.map((q) => q.bankId)], ...bankScope,
+          });
+          bankCount = more.length;
+          questions = [...questions, ...more.filter((q) => !questions.some((x) => x.bankId === q.bankId))];
+        }
       }
     } catch (err) {
       await subscription.release(reservation);
       throw err;
     }
+    // AI quota counts only questions the AI actually wrote (stored top-ups are free).
+    const unusedQuestions = source === 'ai' && !isPreview ? body.count - aiCount : body.count - questions.length;
     if (questions.length === 0) {
       await subscription.release(reservation);
-    } else if (questions.length < body.count) {
+    } else if (unusedQuestions > 0) {
       // AI produced fewer valid questions: the set counts, unused questions are refunded.
-      await subscription.release(reservation, { unusedQuestions: body.count - questions.length, refundSet: false });
+      await subscription.release(reservation, { unusedQuestions, refundSet: false });
     }
 
     const index = topicIndex(exam.id);
@@ -719,6 +790,11 @@ export function createApp({
     const session = await practice.findSession(req.user._id, req.params.sessionId);
     if (!session) throw httpError(404, 'Test not found');
     const result = await practice.submit(session, body);
+    // Per-question history (unseen-first practice, weak topics); idempotent per submit.
+    if (questionHistory && !session.historyRecorded) {
+      const { modifiedCount } = await practice.sessions.updateOne({ _id: session._id, historyRecorded: { $ne: true } }, { $set: { historyRecorded: true } });
+      if (modifiedCount === 1) await questionHistory.recordSubmit(session, body.answers);
+    }
     // Full test of a Library set → a new attempt in its history (idempotent).
     if (session.setId) {
       const set = await library.findSet(req.user._id, session.setId);
@@ -900,6 +976,8 @@ export function createApp({
     level: z.enum(NOTE_LEVELS).default('exam'),
     // 'complete' (redesigned Study Notes): all sections, whole syllabus sub-tree.
     coverage: z.enum(NOTE_COVERAGES).default('standard'),
+    // Personalised style (own copy, own quota); 'standard' = shared Standard Notes.
+    variant: z.enum(NOTE_VARIANTS).default('standard'),
     sections: z.array(z.enum(NOTE_SECTIONS)).min(1).max(NOTE_SECTIONS.length).optional(),
     requestKey: z.string().trim().min(8).max(100).optional(),
   }).transform((b) => ({ ...b, sections: b.coverage === 'complete' || !b.sections ? [...NOTE_SECTIONS] : b.sections }));
@@ -1290,6 +1368,9 @@ export function createApp({
 
   // Universal mock tests + shared-bank moderation (src/services/mockTests.js).
   if (questionReports) {
+    if (questionHistory) {
+      registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol: bank.bank, practice, history: questionHistory, toPublicSession, weak: config.practice?.weak });
+    }
     registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports: questionReports, config });
   }
   // Quick Revision (src/services/revisionRoutes.js): shared, validated revision per chapter.
@@ -1300,6 +1381,44 @@ export function createApp({
     isAdmin(req.user) && (req.query?.preview === '1' || Boolean(config.notes?.showDraftOutlines));
 
   // Editorial progress of coverage manifests (admins only).
+  // Exam stages (official pattern only; empty = this exam has no stage picker).
+  api.get('/exams/:examId/stages', requireAuth, (req, res) => {
+    const exam = findExam(req.params.examId);
+    if (!exam) throw httpError(404, 'Unknown exam');
+    res.json({ examId: exam.id, stages: examStages(exam.id), difficulties: ['easy', 'medium', 'hard', 'mixed'] });
+  });
+
+  // ── Question pools: capacity, distribution, inventory (admins) ─────────────
+  const adminOnly = (req) => {
+    if (!isAdmin(req.user)) throw httpError(403, 'Admins only', 'ADMIN_ONLY');
+    if (!pools) throw httpError(503, 'Question pools are not configured');
+  };
+  api.get('/admin/bank/pools', requireAuth, async (req, res) => {
+    adminOnly(req);
+    res.json({ items: await pools.listConfig() });
+  });
+  api.put('/admin/bank/pools/:scope', requireAuth, async (req, res) => {
+    adminOnly(req);
+    const body = z
+      .object({
+        capacity: z.number().int().min(0).max(1_000_000).nullable().optional(),
+        distribution: z.object({ easy: z.number().min(0).max(1), medium: z.number().min(0).max(1), hard: z.number().min(0).max(1) }).optional(),
+      })
+      .parse(req.body);
+    try {
+      res.json(await pools.setConfig(req.params.scope, body, req.user._id));
+    } catch (err) {
+      throw httpError(400, err.message, 'BAD_POOL_CONFIG');
+    }
+  });
+  api.get('/admin/bank/inventory', requireAuth, async (req, res) => {
+    adminOnly(req);
+    const q = z
+      .object({ examId: z.string().max(60).optional(), subjectId: z.string().max(60).optional(), language: z.enum(['en', 'hi']).optional() })
+      .parse(req.query);
+    res.json(await pools.inventory(q));
+  });
+
   api.get('/admin/manifests/report', requireAuth, (req, res) => {
     if (!isAdmin(req.user)) throw httpError(403, 'Admins only', 'ADMIN_ONLY');
     res.json(manifestReport());
@@ -2071,4 +2190,19 @@ export function aiErrorInfo(err) {
 
 function httpError(status, message, code) {
   return Object.assign(new Error(message), { status, ...(code ? { code } : {}) });
+}
+
+/** Splits n by a {easy, medium, hard} distribution; remainders go to the largest shares. */
+export function splitCount(n, dist) {
+  const levels = ['easy', 'medium', 'hard'];
+  const raw = levels.map((l) => n * (dist[l] ?? 0));
+  const out = raw.map(Math.floor);
+  let left = n - out.reduce((a, b) => a + b, 0);
+  const order = levels.map((_, i) => i).sort((a, b) => (raw[b] - out[b]) - (raw[a] - out[a]));
+  for (const i of order) {
+    if (left <= 0) break;
+    out[i]++;
+    left--;
+  }
+  return levels.map((l, i) => [l, out[i]]);
 }

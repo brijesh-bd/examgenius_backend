@@ -46,7 +46,8 @@ test('complete notes: thin or cut-down answers are rejected, standard notes unch
   const many = { ...fullContent(16), examples: Array.from({ length: 10 }, () => fullContent().examples[0]) };
   assert.equal(validateNoteContent(many, NOTE_SECTIONS, { coverage: 'complete' }).explanation.length, 16);
   assert.equal(validateNoteContent(many, NOTE_SECTIONS).explanation.length, 10);
-  assert.equal(validateNoteContent(many, NOTE_SECTIONS, { coverage: 'complete' }).examples.length, 10);
+  // v5 repetition check: ten copies of one example are one example.
+  assert.equal(validateNoteContent(many, NOTE_SECTIONS, { coverage: 'complete' }).examples.length, 1);
 });
 
 test('complete prompt: syllabus scope, subject guide, no difficulty level; science inside GA', () => {
@@ -261,7 +262,8 @@ test('complete notes v3: heading levels, charts and diagram specs are validated'
       { title: 'One part only', kind: 'x', parts: [{ label: 'a', description: '' }], explanation: '' },
     ],
   }, NOTE_SECTIONS, { coverage: 'complete' });
-  assert.deepEqual(c.explanation.map((e) => e.level), [1, 2, 3, 1, 3]);
+  // v5: up to 4 levels (e.g. संधि → स्वर संधि → प्रकार → दीर्घ संधि); 9 clamps to 4.
+  assert.deepEqual(c.explanation.map((e) => e.level), [1, 2, 4, 1, 3]);
   assert.deepEqual(c.charts.map((x) => x.title), ['Sales', 'Share', 'Unknown type → bar']);
   assert.equal(c.charts[2].type, 'bar');
   assert.deepEqual(c.diagrams.map((d) => d.title), ['Human eye']);

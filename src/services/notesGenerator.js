@@ -69,7 +69,7 @@ const LEVEL_GUIDE = {
  * would show as raw symbols, so nothing else is allowed.
  */
 export const NOTES_TEXT_FORMAT = `TEXT FORMAT inside every text field (the app renders exactly this; nothing else):
-- "### Heading" for a sub-heading inside a section body; "#### Heading" for a smaller one.
+- Sub-headings inside a section body, three levels: "### Heading", then "#### Heading" below it, then "##### Heading" below that. A heading is ALWAYS on its own line with "#" marks, never a bold line or a plain paragraph.
 - Short paragraphs (2-4 sentences), separated by a blank line.
 - "- item" for bullet points (features, functions, characteristics); "  - item" (2 spaces) for a nested point.
 - "1. item" for steps and sequences — every numbered point on its OWN line, never "1. a 2. b" in one line.
@@ -97,6 +97,17 @@ MANDATORY WRITING RULES (the notes must read like a well-formatted textbook chap
 4. Short paragraphs. Explain a technical term in simple words before using it. Mark definitions with "**Definition:**".
 5. Inside a section use labelled parts where they fit, e.g. "**Definition:**", "**Main functions:**" (bullets), "**Types:**", "**How it works:**" (numbered), "**Example:**", "**Exam point:**".
 6. Layered or multi-part concepts (e.g. the 7 OSI layers, the stages of a process, the types of a classification): one sub-heading per part, each with its own definition, functions, example and exam point — never all parts in one paragraph.
+7. HEADING HIERARCHY (all subjects and languages): every named topic, type, sub-type, rule or part that has its own definition or examples is a HEADING at the right depth — a section (level 1-4) or a "###"/"####"/"#####" sub-heading — never a bold line or an ordinary paragraph. Use as many levels as the content really has; do not turn ordinary sentences into headings. Example (Hindi grammar, संधि): level 1 "संधि के मुख्य भेद" → level 2 "1. स्वर संधि" → level 3 "स्वर संधि के प्रकार" → level 4 "दीर्घ स्वर संधि", "गुण स्वर संधि", "वृद्धि स्वर संधि", "यण स्वर संधि", "अयादि स्वर संधि", each with its own definition, rule and examples.
+
+EXAMPLES (high priority; correctness and variety matter more than quantity):
+1. Every important concept gets 2-4 examples that differ in pattern: start simple, then intermediate, then exam-level (advanced only where it fits the exam).
+2. Each example says WHY it follows the rule or concept; numericals and multi-step examples are solved step by step.
+3. Never repeat an example, or the same example with different numbers or wording. Never pad with artificial examples.
+4. Mathematics: different applications of each important formula, alternative methods and short tricks after the basic method. Physics: practical examples and solved numericals with SI units. Chemistry: correct, balanced equations with conditions. Hindi / English grammar: several valid examples per rule with the rule applied (e.g. हिम + आलय = हिमालय (अ + आ = आ, दीर्घ संधि)), plus exceptions. Reasoning: different question patterns with the solving method.
+
+NO REPETITION: define a term once (later sections refer back to it instead of re-defining); never repeat an explanation or an example in another section; keyPoints, tips and quickRevision SUMMARISE in one short line each — they never copy sentences from the explanation.
+
+LANGUAGE: write the whole note in the selected language; do not switch randomly between Hindi and English. In Hindi, technical terms may carry the English term in brackets.
 
 DEPTH BY EXAM (stay inside the syllabus scope): Group D / MTS / GD / Technician — clear fundamentals with exam facts; NTPC / ALP / CHSL / JE / Clerk — standard competitive depth; CGL / CPO / PO — detailed conceptual coverage; SO (IT) and professional papers — detailed professional and technical depth (architecture, protocols, algorithms, SQL / code where relevant).
 
@@ -104,7 +115,7 @@ EXPLAINING: for every important concept say what it is, what it means, how it wo
 
 OUTPUT BLOCKS (JSON). Use only the blocks that genuinely help this subject and topic; leave the others as empty lists. Never fill a block for its own sake:
 - overview: short introduction to the chapter/topic and why it matters in this exam.
-- explanation: the main teaching, as ordered sections {level, heading, body}. level 1 = major topic, 2 = subtopic, 3 = smaller concept (only when needed). Follow the scope order: a level-1 section for each topic, level-2 sections for each of its subtopics/microtopics. Body: in the TEXT FORMAT (short paragraphs, "- " bullets, "1. " numbered lines, "**Label:**" parts, "### " sub-headings, "> " exam notes). Cover basic → advanced within the scope: meaning and definition, fundamentals, how it works, types and classifications, advantages and limitations where relevant, applications.
+- explanation: the main teaching, as ordered sections {level, heading, body}. level 1 = major topic, 2 = subtopic, 3 = smaller concept, 4 = a named type / rule inside it (only when the content has that depth). Follow the scope order: a level-1 section for each topic, level-2 sections for each of its subtopics/microtopics. Body: in the TEXT FORMAT (short paragraphs, "- " bullets, "1. " numbered lines, "**Label:**" parts, "### " sub-headings, "> " exam notes). Cover basic → advanced within the scope: meaning and definition, fundamentals, how it works, types and classifications, advantages and limitations where relevant, applications.
 - concepts: important definitions {term, precise definition}.
 - formulas: ONLY when the concept genuinely uses formulas. expression on its own in plain Unicode (e.g. "v = u + at", "KE = ½ m v²", "SI = (P × R × T) ÷ 100"); meaning in the TEXT FORMAT: "**Where:**" then one "- symbol = meaning (unit)" line per symbol, then when/how the formula is used and any condition.
 - examples: solved examples, title "Example n: <concept>". problem = the problem or situation; steps = the explanation step by step (numericals: "Given: …", then "Formula: …", then the working, one step per item); answer = the result (with unit), followed by " — " and the exam relevance in one line. Computer science: technical examples; SQL or code goes in codeExamples. General studies: real, factual examples. No artificial numericals for conceptual topics. Maths/quant: easy, intermediate and exam-level problems; show the basic method before any shortcut.
@@ -115,7 +126,7 @@ OUTPUT BLOCKS (JSON). Use only the blocks that genuinely help this subject and t
 - diagrams (also: architectures and layered models such as OSI / TCP-IP, DBMS architecture, process states, trees, topologies): labelled diagrams the app cannot draw as a picture (cells, organs, instruments, circuits, ray diagrams, architectures, maps, geometric figures): give a VISUAL SPECIFICATION {title, kind, parts: [{label, description}], explanation}. kind = what it is (e.g. "labelled diagram", "circuit diagram", "ray diagram", "mind map", "timeline", "architecture"). parts = every labelled component in a sensible reading order with its function. explanation = how to read/draw it. Never write "see the diagram below" and never pretend an image exists.
 - keyPoints: important exam facts, frequently tested concepts, commonly confused terms, typical question patterns (describe the pattern). Never present an invented question as a previous-year question; never quote a specific past paper, year or shift.
 - mistakes: common mistakes and misconceptions. tips: shortcuts and exam tricks (after the concept is understood).
-- quickRevision: concise final revision (10-20 lines): definitions, key facts, formulas, comparisons, classifications, common mistakes — only what is relevant.
+- quickRevision: concise final revision (10-20 short lines, one point each): the important formulas, definitions, rules and exceptions, key facts, shortcuts, important differences, common mistakes and exam-focused points — only what is relevant. A summary, not a copy of the notes.
 - mcqs: ALWAYS an empty list. These are study notes only; practice questions and mock tests are generated separately.
 
 ACCURACY AND QUALITY (check before answering): every scope item covered; nothing unrelated added; definitions, formulas, calculations, units and symbols correct; chemical equations balanced; charts, diagrams and tables consistent with the text; no repetition. Never invent dates, statistics, data or historical facts; for time-sensitive facts give the reference date or say to check the latest notification. If a fact is uncertain, do not present it as confirmed. Accuracy matters more than length.`;
@@ -157,7 +168,20 @@ const SECTION_GUIDE = {
  *        numbered lines, **labels**, sub-headings, notes), mandatory writing
  *        rules, depth by exam, CS/IT guidance; server tidies text before saving.
  */
-export const NOTES_PROMPT_VERSION = 4;
+export const NOTES_PROMPT_VERSION = 5;
+
+/**
+ * Personalised notes: one student's own copy in a different style. Never
+ * read from or written to the shared Standard Notes cache.
+ */
+export const NOTE_VARIANTS = ['standard', 'short', 'detailed', 'exam_focused', 'important_questions', 'quick_revision'];
+const VARIANT_GUIDE = {
+  short: 'STYLE: SHORT NOTES. Same scope, but concise: key definitions, rules, formulas and one or two of the best examples per concept. No long explanations.',
+  detailed: 'STYLE: DETAILED NOTES. Go deeper than usual: fuller explanations of why and how, more varied solved examples, edge cases and exceptions.',
+  exam_focused: 'STYLE: EXAM-FOCUSED NOTES. Emphasise what this exam tests: frequently tested facts, question patterns, shortcuts, traps and exam-level solved examples.',
+  important_questions: 'STYLE: IMPORTANT-QUESTION NOTES. Organise around the typical question patterns of this topic: for each pattern, the concept behind it, the method, and worked examples. Never claim a question is from a specific past paper.',
+  quick_revision: 'STYLE: QUICK REVISION NOTES. Very compact: formulas, definitions, rules and exceptions, key facts, differences and common mistakes as short lines.',
+};
 
 /**
  * Complete notes: everything that is the same for every request of a
@@ -179,8 +203,10 @@ ${subjectGuide}`;
 }
 
 /** Complete notes: the per-request part (exam, topic, syllabus sub-tree, language). */
-export function completeUserPrompt({ exam, subject, topic, concept = null, language, scope = '' }) {
-  return `Exam: ${exam.name}
+export function completeUserPrompt({ exam, subject, topic, concept = null, language, scope = '', variant = 'standard' }) {
+  return `${VARIANT_GUIDE[variant] ? `${VARIANT_GUIDE[variant]}
+
+` : ''}Exam: ${exam.name}
 Subject: ${subject.name}
 Topic: ${topic.name}${concept ? `
 Syllabus path: ${concept.path}` : ''}
@@ -413,7 +439,9 @@ const clean = (v, max = 4000) => (typeof v === 'string' ? v.trim().slice(0, max)
 export function tidyText(raw) {
   if (typeof raw !== 'string') return raw;
   const out = [];
-  for (const line of raw.replace(/\r\n/g, '\n').split('\n')) {
+  const src = raw.replace(/\r\n/g, '\n').split('\n');
+  for (const [i, original] of src.entries()) {
+    const line = boldHeading(original, src[i + 1]) ?? original;
     const bullets = line.split('•').map((p) => p.trim()).filter(Boolean);
     if (bullets.length >= 2 && (line.match(/\s•\s/g)?.length >= 2 || line.trimStart().startsWith('• '))) {
       if (!line.trimStart().startsWith('•')) out.push(bullets.shift());
@@ -532,7 +560,7 @@ export function validateNoteContent(raw, sections = NOTE_SECTIONS, { coverage = 
       'explanation',
       explanation
         .map((s) => ({
-          level: Number.isInteger(s?.level) ? Math.min(3, Math.max(1, s.level)) : 1,
+          level: Number.isInteger(s?.level) ? Math.min(4, Math.max(1, s.level)) : 1,
           heading: clean(s?.heading, 200),
           body: tidyText(clean(s?.body, coverage === 'complete' ? 8000 : 4000)),
         }))
@@ -590,9 +618,65 @@ export function validateNoteContent(raw, sections = NOTE_SECTIONS, { coverage = 
   if (!content.overview || !hasBody) {
     throw new GenerationError('The AI notes were incomplete. Please try again.');
   }
+  removeRepetition(content);
   // Complete notes: never accept (or label as complete) a thin answer.
   if (content.explanation.length < cap.minExplanation || content.mcqs.length < cap.minMcqs) {
     throw new GenerationError('The AI notes did not cover the whole topic. Nothing was saved; please try again.');
   }
   return content;
+}
+
+/**
+ * A whole line that is only bold text ("**दीर्घ स्वर संधि**": short, not a
+ * "**Label:**"), followed by more text, is a sub-heading the AI wrote as
+ * bold: it becomes "#### …". Same rule as the app's tidyNoteText.
+ */
+export function boldHeading(line, next) {
+  const m = /^\s*\*\*([^*]{2,80})\*\*\s*$/.exec(line ?? '');
+  if (!m || /[:：]\s*$/.test(m[1])) return null;
+  if (next === undefined || !String(next).trim()) return null;
+  return '#### ' + m[1].trim();
+}
+
+/**
+ * Repetition check: drops repeated examples (same problem), definitions
+ * (same term), formulas, explanation paragraphs repeated in a later section,
+ * and summary lines that copy a long explanation passage word for word.
+ * Related ideas in different words are kept (only near-exact repeats go).
+ */
+export function removeRepetition(c) {
+  const key = (s) => norm(s).replace(/\s+/g, ' ');
+  const dedupe = (arr, f) => {
+    const seen = new Set();
+    return arr.filter((x) => {
+      const k = key(f(x));
+      if (!k) return true;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  };
+  c.examples = dedupe(c.examples ?? [], (e) => e.problem || e.title);
+  c.concepts = dedupe(c.concepts ?? [], (d) => d.term);
+  c.formulas = dedupe(c.formulas ?? [], (f) => f.expression);
+  for (const k of ['keyPoints', 'quickRevision', 'tips', 'mistakes']) c[k] = dedupe(c[k] ?? [], (x) => x);
+  const paras = new Set();
+  for (const sec of c.explanation ?? []) {
+    const kept = sec.body
+      .split(/\n{2,}/)
+      .filter((p) => {
+        const k = key(p);
+        if (k.length < 80) return true;
+        if (paras.has(k)) return false;
+        paras.add(k);
+        return true;
+      })
+      .join('\n\n');
+    // Never empty a section: a heading with only repeated text keeps its text.
+    if (kept.trim()) sec.body = kept;
+  }
+  const copied = (x) => key(x).length >= 120 && paras.has(key(x));
+  c.quickRevision = c.quickRevision.filter((x) => !copied(x));
+  c.keyPoints = c.keyPoints.filter((x) => !copied(x));
+  return c;
 }
