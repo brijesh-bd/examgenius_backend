@@ -3,6 +3,7 @@ import { TreeSyllabus } from './engine.js';
 import { EXAM_SYLLABUS, SUBJECT_NAMES, TREE_SOURCES } from './exams.js';
 import { REASONING } from './reasoning.js';
 import { GENERAL_AWARENESS } from './generalAwareness.js';
+import { ENGLISH_ADDITIONS, SSC_QUANT_ADDITIONS, SSC_REASONING_ADDITIONS } from './coreAdditions.js';
 import { GA_ADDITIONS, GA_RETIRED, GA_STATUS_CAP, staticGkScope } from './generalAwarenessAdditions.js';
 import { GENERAL_SCIENCE } from './generalScience.js';
 import { SM_LOGICAL, SM_MENTAL, SM_SCIENCE_MATH } from './stationMaster.js';
@@ -147,10 +148,11 @@ export const SYLLABI = [
   make('station_master_logical', 'sml', 'sm_logical', SM_LOGICAL),
   make('station_master_mental', 'smr', 'sm_mental', SM_MENTAL),
   // SSC (official SSC notices; see sscExams.js).
-  make('ssc_quant', 'sq', 'quant', SSC_QUANT, [SSC]),
-  make('ssc_reasoning', 'sr', 'reasoning', SSC_REASONING, [SSC]),
+  // Stage 7 (2026-12-03): added (supplementary) units below the verbatim notice headings.
+  make('ssc_quant', 'sq', 'quant', SSC_QUANT, [SSC], SSC_QUANT_ADDITIONS),
+  make('ssc_reasoning', 'sr', 'reasoning', SSC_REASONING, [SSC], SSC_REASONING_ADDITIONS),
   // Banking formats + descriptive appended; mapped only for banking exams.
-  make('english', 'en', 'english', ENGLISH + BANK_ENGLISH_CHAPTERS, [SSC, BANK]),
+  make('english', 'en', 'english', ENGLISH + BANK_ENGLISH_CHAPTERS, [SSC, BANK], ENGLISH_ADDITIONS),
   make('ssc_computer', 'ck', 'computer', SSC_COMPUTER, [SSC]),
   // Official chapter headings + added (supplementary) topics/subtopics, 2026-12-02.
   make('ssc_statistics', 'st', 'statistics', SSC_STATISTICS, [SSC], STATISTICS_ADDITIONS),
