@@ -111,7 +111,7 @@ test('stable ids; database documents are unique and deterministic', () => {
   assert.equal(new Set(maps.map((m) => m._id)).size, maps.length);
   assert.ok(maps.every((m) => (m.status === 'official') === (m.classification === 'official')));
   assert.ok(maps.filter((m) => m.status === 'official').every((m) => m.examId === 'rrb_station_master' || m.examId.startsWith('ssc_')));
-  assert.equal(SYLLABI.length, 22);
+  assert.equal(SYLLABI.length, 30); // + computer_networks, physics, chemistry, biology, os, dbms, data_structures, algorithms (2026-12-02)
 });
 
 // ── HTTP ─────────────────────────────────────────────────────────────────────
@@ -143,8 +143,15 @@ test('GET tree / children / search for any subject; statuses visible; old math p
   assert.equal(t.status, 200);
   assert.equal(t.body.difficulty, 'easy');
   assert.equal(t.body.hasOfficial, false);
-  assert.deepEqual(t.body.nodes.map((n) => n.nodeId), ['gs.physics', 'gs.chemistry', 'gs.biology']);
-  assert.ok(t.body.nodes.every((n) => n.status === 'unverified' && n.children.every((c) => c.status === 'draft')));
+  // Group D science now lives in Physics / Chemistry / Biology (2026-12-02): the
+  // gs chapters are superseded (not listed) but still open by id, unchanged.
+  assert.deepEqual(t.body.nodes, []);
+  const old = await Promise.all(['gs.physics', 'gs.chemistry', 'gs.biology'].map((id) => get(`/syllabus/rrb_group_d/general_science/tree?nodeId=${id}`)));
+  assert.deepEqual(old.map((r) => r.status), [200, 200, 200]);
+  assert.deepEqual(old.map((r) => r.body.nodes[0].supersededBy), ['ph', 'ch', 'bi']);
+  assert.ok(old.every((r) => r.body.nodes[0].status === 'unverified' && r.body.nodes[0].children.every((c) => c.status === 'draft')));
+  const ph = await get('/syllabus/rrb_group_d/physics/tree');
+  assert.equal(ph.body.nodes.length, 21);
   const kids = await get('/syllabus/rrb_je/reasoning/nodes/rr.analogy/children');
   assert.ok(kids.body.children.some((c) => c.nodeId === 'rr.analogy.number'));
   assert.ok(!kids.body.children.some((c) => c.nodeId === 'rr.analogy.figure'));
@@ -180,16 +187,25 @@ test('General Science v3: deep hierarchy, old ids kept, served in full at every 
   // Technician Gr-III keeps its basic-physics-only scope.
   assert.equal(gs.isApplicable('rrb_tech_gr3', 'gs.physics.matter_properties'), false);
   assert.equal(gs.isApplicable('rrb_tech_gr3', 'gs.physics.units.errors.least_count'), true);
-  // Full tree: every applicable node appears once; microtopic ids pass the API's id check.
-  const t = await get('/syllabus/rrb_group_d/general_science/tree');
+  // Full tree by direct access (chapters are superseded in navigation, not removed):
+  // every applicable node appears once; microtopic ids pass the API's id check.
   const flat = [];
   const walk = (n) => { flat.push(n); n.children.forEach(walk); };
-  t.body.nodes.forEach(walk);
+  for (const id of ['gs.physics', 'gs.chemistry', 'gs.biology']) {
+    const t = await get(`/syllabus/rrb_group_d/general_science/tree?nodeId=${id}`);
+    assert.equal(t.body.syllabusVersion, 3);
+    t.body.nodes.forEach(walk);
+  }
   assert.equal(flat.length, c.chapters + c.topics + c.subtopics + c.concepts);
-  assert.equal(t.body.syllabusVersion, 3);
   const kids = await get('/syllabus/rrb_group_d/general_science/nodes/gs.physics.units.errors/children');
   assert.equal(kids.status, 200);
   assert.deepEqual(kids.body.children.map((k) => k.nodeType), ['concept', 'concept', 'concept']);
+  // Search goes to the new subject (no duplicate hits from the superseded tree).
   const s = await get('/syllabus/rrb_group_d/general_science/search?q=least%20count');
-  assert.ok(s.body.results.some((r) => r.nodeId === 'gs.physics.units.errors.least_count'));
+  assert.deepEqual(s.body.results, []);
+  const s2 = await get('/syllabus/rrb_group_d/physics/search?q=least%20count');
+  assert.ok(s2.body.results.some((r) => r.nodeId === 'ph.dimensions_errors.errors.least_count'));
+  // Technician Gr-III still navigates the old tree (not superseded there).
+  const tech = await get('/syllabus/rrb_tech_gr3/general_science/tree');
+  assert.deepEqual(tech.body.nodes.map((n) => n.nodeId), ['gs.physics']);
 });

@@ -1,6 +1,25 @@
 import crypto from 'node:crypto';
 
 /**
+ * Node ids a concept-scoped request may use: the selected leaf (direct) plus
+ * the ancestors of that leaf (inherited — questions tagged to its subtopic,
+ * topic or chapter). Never siblings or other chapters. Questions keep their
+ * own nodeId; inherited ones are counted separately and never credited to the
+ * leaf.
+ */
+export const scopeNodes = (nodeIds, inheritedNodeIds = []) => [...new Set([...nodeIds, ...inheritedNodeIds])];
+
+/**
+ * Mongo condition on `nodeId` for a concept scope. `includeUntagged`: also
+ * questions of the requested chapter-level practice topics that carry no
+ * nodeId (chapter-level questions = inherited by every leaf of that chapter).
+ */
+export function nodeScope(nodeIds, inheritedNodeIds = [], includeUntagged = false) {
+  const inScope = { nodeId: { $in: scopeNodes(nodeIds, inheritedNodeIds) } };
+  return includeUntagged ? { $or: [inScope, { nodeId: null }] } : inScope;
+}
+
+/**
  * Shared bank of validated AI questions (`questionBank` collection).
  *
  * Every question Gemini generates is stored once and reused for other
@@ -33,13 +52,14 @@ export class QuestionBank {
    * Up to [count] unseen AI questions for these topics/level/language,
    * spread across the requested topics as evenly as the bank allows.
    */
-  async pick({ topicIds, nodeIds = null, difficulty, language, count, excludeIds = [], eligibleOnly = false, examId = null, stage = null }) {
+  async pick({ topicIds, nodeIds = null, inheritedNodeIds = [], includeUntagged = false, difficulty, language, count, excludeIds = [], eligibleOnly = false, examId = null, stage = null }) {
     if (count <= 0 || topicIds.length === 0) return [];
     // Practice keeps its old pool (minus rejected); mock tests use approved only.
     const base = { language, source: 'ai', _id: { $nin: excludeIds }, ...(eligibleOnly ? ELIGIBLE : NOT_REJECTED), ...scopeFilter({ examId, stage }) };
     if (difficulty && difficulty !== 'mixed') base.difficulty = difficulty;
-    // Concept-scoped sets only use questions tagged with one of those concepts.
-    if (nodeIds) base.nodeId = { $in: nodeIds };
+    // Concept-scoped sets only use questions tagged with one of those concepts
+    // (direct) or with a node between the selection and those concepts (inherited).
+    if (nodeIds) base.$and = [nodeScope(nodeIds, inheritedNodeIds, includeUntagged)];
     const perTopic = Math.ceil(count / topicIds.length);
     const picked = [];
     for (const topicId of topicIds) {
@@ -67,27 +87,34 @@ export class QuestionBank {
    * Stored questions matching the filters: `total`, and `unseen` (not in
    * this student's recent tests). Used to check a bank set BEFORE creating it.
    */
-  async availability({ topicIds, nodeIds = null, difficulty, language, seenIds = [], examId = null, stage = null }) {
+  async availability({ topicIds, nodeIds = null, inheritedNodeIds = [], includeUntagged = false, difficulty, language, seenIds = [], examId = null, stage = null }) {
     const match = { language, source: 'ai', topicId: { $in: topicIds }, ...NOT_REJECTED, ...scopeFilter({ examId, stage }) };
     if (difficulty && difficulty !== 'mixed') match.difficulty = difficulty;
-    if (nodeIds) match.nodeId = { $in: nodeIds };
+    if (nodeIds) match.$and = [nodeScope(nodeIds, inheritedNodeIds, includeUntagged)];
     const [total, seen] = await Promise.all([
       this.bank.countDocuments(match),
       seenIds.length ? this.bank.countDocuments({ ...match, _id: { $in: seenIds } }) : 0,
     ]);
-    return { total, unseen: total - seen };
+    // A question has ONE nodeId, so direct (tagged to the selected leaf) and
+    // inherited (ancestors / untagged chapter questions) never overlap.
+    const inherited = nodeIds
+      ? total - (await this.bank.countDocuments({ ...match, $and: [...(match.$and ?? []), { nodeId: { $in: nodeIds } }] }))
+      : 0;
+    return { total, unseen: total - seen, direct: total - inherited, inherited };
   }
 
   /**
    * A full bank set: unseen questions first; when those run out, questions
    * the student has met before (never more than the bank holds).
    */
-  async pickSet({ topicIds, nodeIds = null, difficulty, language, count, seenIds = [], examId = null, stage = null }) {
-    const fresh = await this.pick({ topicIds, nodeIds, difficulty, language, count, excludeIds: seenIds, examId, stage });
+  async pickSet({ topicIds, nodeIds = null, inheritedNodeIds = [], includeUntagged = false, difficulty, language, count, seenIds = [], examId = null, stage = null }) {
+    const fresh = await this.pick({ topicIds, nodeIds, inheritedNodeIds, includeUntagged, difficulty, language, count, excludeIds: seenIds, examId, stage });
     if (fresh.length >= count) return fresh;
     const again = await this.pick({
       topicIds,
       nodeIds,
+      inheritedNodeIds,
+      includeUntagged,
       difficulty,
       language,
       examId,

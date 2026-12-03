@@ -123,6 +123,11 @@ test('options: subjects and chapters with approved counts for this exam only', a
   const token = await register('9876511111');
   const r = await call('GET', '/learn/options?examId=ssc_cgl&language=en', undefined, token);
   assert.equal(r.status, 200);
+  // Learning-only subjects (Physics/Chemistry/Biology, Computer Networks) are not Practice subjects.
+  const alp = await call('GET', '/learn/options?examId=rrb_alp&language=en', undefined, token);
+  assert.deepEqual(alp.body.subjects.map((s) => s.id), ['quant', 'reasoning', 'general_science', 'technical']);
+  const so = await call('GET', '/learn/options?examId=ibps_so_it&language=en', undefined, token);
+  assert.ok(!so.body.subjects.some((s) => s.id === 'computer_networks'));
   const sub = r.body.subjects.find((s) => s.id === 'quant');
   assert.equal(sub.topics.find((t) => t.id === T1).available, 5, 'pending and other-exam questions not counted');
   assert.deepEqual(r.body.stages, []);
@@ -236,4 +241,17 @@ test('a submitted bank practice test also feeds the history (once)', async () =>
   const rows = await db.userQuestionHistory.find({ userId }).toArray();
   assert.equal(rows.length, 2);
   assert.ok(rows.every((x) => x.attempts === 1));
+});
+
+test('chapter mode with a nodeId: parents refused (NOT_LEAF); one leaf accepted with leaf + ancestor scope', async () => {
+  const token = await register('9876519999');
+  const { syllabusFor } = await import('../src/data/syllabusTrees/index.js');
+  const tree = syllabusFor('ssc_cgl', 'quant');
+  const chapter = tree.chapters('ssc_cgl')[0];
+  const parent = await start(token, { mode: 'chapter', nodeId: chapter.nodeId, subjectId: 'quant', count: 2 });
+  assert.deepEqual([parent.status, parent.body.code], [400, 'NOT_LEAF']);
+  const leaf = tree.leafIds('ssc_cgl', chapter.nodeId)[0];
+  const r = await start(token, { mode: 'chapter', nodeId: leaf, subjectId: 'quant', count: 2 });
+  // No bank questions exist for this leaf's practice topic in the fixtures: validated, then "empty".
+  assert.notEqual(r.status, 400, JSON.stringify(r.body));
 });

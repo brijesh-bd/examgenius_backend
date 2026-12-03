@@ -10,6 +10,7 @@
  * `difficulty` is the exam's automatic practice level (no student selector).
  */
 import { SM_MAPPING } from './stationMaster.js';
+import { SCIENCE_ADVANCED, SCIENCE_CHAPTERS } from './scienceSubjects.js';
 
 const U = (sources, extra = {}) => ({ status: 'unverified', sources, ...extra });
 const D = (extra = {}) => ({ status: 'draft', sources: [], ...extra });
@@ -37,7 +38,28 @@ const REASONING_STANDARD = (src) => ({
   calendar_clock: D(),
 });
 
-const SCIENCE_10TH = (src) => ({ physics: U(src), chemistry: U(src), biology: U(src) });
+
+/**
+ * Exams whose science moved to the dedicated Physics / Chemistry / Biology
+ * subjects (Stage 2): the old gs chapters are superseded (hidden from
+ * navigation, still applicable by id), and each new subject's chapters keep
+ * the SAME status and sources as the old chapter. Beyond-10th chapters
+ * (SCIENCE_ADVANCED) are 'supplementary': extra learning, not claimed as
+ * exam syllabus.
+ */
+const SCIENCE_10TH_SUPERSEDED = (src) => ({
+  physics: U(src, { supersededBy: 'ph' }),
+  chemistry: U(src, { supersededBy: 'ch' }),
+  biology: U(src, { supersededBy: 'bi' }),
+});
+const SUPPLEMENTARY = { status: 'supplementary', sources: [], childStatus: 'supplementary' };
+const scienceSubject = (prefix, src) =>
+  Object.fromEntries(SCIENCE_CHAPTERS[prefix].map((c) => [c, SCIENCE_ADVANCED[prefix].includes(c) ? { ...SUPPLEMENTARY } : U(src)]));
+const SCIENCE_SUBJECTS = (src) => ({
+  physics: scienceSubject('ph', src),
+  chemistry: scienceSubject('ch', src),
+  biology: scienceSubject('bi', src),
+});
 
 export const EXAM_SYLLABUS = {
   rrb_ntpc: {
@@ -84,7 +106,8 @@ export const EXAM_SYLLABUS = {
     subjects: {
       quant: 'railway_math',
       reasoning: { ...REASONING_STANDARD(['adda247_group_d', 'oliveboard_group_d']), non_verbal: D({ note: 'Oliveboard only' }) },
-      general_science: SCIENCE_10TH(['adda247_group_d', 'oliveboard_group_d']),
+      general_science: SCIENCE_10TH_SUPERSEDED(['adda247_group_d', 'oliveboard_group_d']),
+      ...SCIENCE_SUBJECTS(['adda247_group_d', 'oliveboard_group_d']),
       general_awareness: {
         current_affairs: U(['adda247_group_d', 'oliveboard_group_d']),
         science_tech: U(['adda247_group_d', 'oliveboard_group_d']),
@@ -102,7 +125,8 @@ export const EXAM_SYLLABUS = {
     subjects: {
       quant: 'railway_math',
       reasoning: REASONING_STANDARD(['adda247_alp', 'pw_alp_cbt2']),
-      general_science: SCIENCE_10TH(['adda247_alp']),
+      general_science: SCIENCE_10TH_SUPERSEDED(['adda247_alp']),
+      ...SCIENCE_SUBJECTS(['adda247_alp']),
     },
   },
   rrb_je: {
@@ -120,7 +144,8 @@ export const EXAM_SYLLABUS = {
         static_gk: U(['adda247_je'], { note: 'sports' }),
         science_tech: U(['adda247_je']),
       },
-      general_science: SCIENCE_10TH(['adda247_je']),
+      general_science: SCIENCE_10TH_SUPERSEDED(['adda247_je']),
+      ...SCIENCE_SUBJECTS(['adda247_je']),
     },
   },
   rrb_tech_gr1_signal: {
@@ -173,6 +198,9 @@ export const SUBJECT_NAMES = {
   reasoning: { en: 'General Intelligence & Reasoning', hi: 'सामान्य बुद्धिमत्ता और तर्क' },
   general_awareness: { en: 'General Awareness', hi: 'सामान्य जागरूकता' },
   general_science: { en: 'General Science', hi: 'सामान्य विज्ञान' },
+  physics: { en: 'Physics', hi: 'भौतिक विज्ञान' },
+  chemistry: { en: 'Chemistry', hi: 'रसायन विज्ञान' },
+  biology: { en: 'Biology', hi: 'जीव विज्ञान' },
 };
 
 /** Retrieved coaching pages (2026-11-25). Official CEN PDFs: none yet. */

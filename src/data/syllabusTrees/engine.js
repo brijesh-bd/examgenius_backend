@@ -25,12 +25,61 @@ const TYPES = { C: 'chapter', T: 'topic', S: 'subtopic', M: 'concept' };
 const DEPTH = { chapter: 0, topic: 1, subtopic: 2, concept: 3 };
 const norm = (s) => String(s).toLowerCase().normalize('NFC').replace(/\s+/g, ' ').trim();
 
+const LINE_DEPTH = { C: 0, T: 1, S: 2, M: 3 };
+
+/**
+ * In-place deepening without editing verified source text: inserts each
+ * addition block (keyed by the parent's slug path, e.g. "dispersion" or
+ * "engineering_mechanics.friction") after that parent's existing sub-tree.
+ * Returns { text, unknown } — unknown = keys that match no existing node.
+ */
+export function extendTree(base, additions = {}) {
+  const out = [];
+  const path = [];
+  const pending = new Map(Object.entries(additions));
+  const close = (depth) => {
+    while (path.length > depth) {
+      const key = path.join('.');
+      path.pop();
+      if (pending.has(key)) {
+        out.push(...pending.get(key).trim().split('\n'));
+        pending.delete(key);
+      }
+    }
+  };
+  for (const raw of base.split('\n')) {
+    const line = raw.trim();
+    const depth = LINE_DEPTH[line[0]];
+    if (depth === undefined || line[1] !== ' ') {
+      out.push(raw);
+      continue;
+    }
+    close(depth);
+    out.push(raw);
+    path.push(line.slice(2).split('|')[0].trim());
+  }
+  close(0);
+  return { text: out.join('\n'), unknown: [...pending.keys()] };
+}
+
 export class TreeSyllabus {
-  constructor({ syllabusId, prefix, subjectId, text, mapping, difficulty = {} }) {
+  /**
+   * `additions` (optional): nodes added below the verified source text (see
+   * extendTree). They are flagged `added`; under a verifiedAll (official)
+   * mapping they are 'supplementary', never 'official'.
+   */
+  constructor({ syllabusId, prefix, subjectId, text, mapping, difficulty = {}, additions = null }) {
     Object.assign(this, { syllabusId, prefix, subjectId, mapping, difficultyByExam: difficulty });
     this.nodes = new Map();
     this.children = new Map([[prefix, []]]);
     this.problems = [];
+    let baseIds = null;
+    if (additions) {
+      baseIds = new Set(new TreeSyllabus({ syllabusId, prefix, subjectId, text, mapping: {} }).nodes.keys());
+      const ext = extendTree(text, additions);
+      for (const k of ext.unknown) this.problems.push(`addition for unknown node ${prefix}.${k}`);
+      text = ext.text;
+    }
     const stack = [];
     for (const [i, raw] of text.split('\n').entries()) {
       const line = raw.trim();
@@ -77,6 +126,7 @@ export class TreeSyllabus {
       this.children.set(nodeId, []);
       stack[depth] = node;
     }
+    if (baseIds) for (const n of this.nodes.values()) if (!baseIds.has(n.nodeId)) n.added = true;
   }
 
   examIds() {
@@ -120,8 +170,21 @@ export class TreeSyllabus {
     return out;
   }
 
-  chapters(examId) {
-    return this.childIds(examId, this.prefix).map((id) => this.getNode(id));
+  /** Dedicated subject replacing this node's chapter for the exam (e.g. 'cn'), else null. */
+  supersededBy(examId, id) {
+    const n = this.getNode(id);
+    return (n && this.entry(examId, n.chapterSlug)?.supersededBy) ?? null;
+  }
+
+  /**
+   * Chapters shown in this exam's navigation. A superseded chapter is left
+   * out (no duplicate of its new subject) but stays applicable: direct
+   * access by id, resolve(), notes and progress keep working.
+   */
+  chapters(examId, { includeSuperseded = false } = {}) {
+    return this.childIds(examId, this.prefix)
+      .filter((id) => includeSuperseded || !this.supersededBy(examId, id))
+      .map((id) => this.getNode(id));
   }
 
   /** official / unverified / draft for this exam (below chapter: draft). */
@@ -129,6 +192,8 @@ export class TreeSyllabus {
     const n = this.getNode(id);
     const e = n && this.entry(examId, n.chapterSlug);
     if (!e) return null;
+    // Added detail below verified text is never official (verifiedAll covers the source text only).
+    if (n.added && e.verifiedAll) return 'supplementary';
     // verifiedAll: every node is printed verbatim in the official source.
     if (n.nodeType === 'chapter' || e.verifiedAll) return e.status;
     if (n.nodeType === 'topic' && e.verifiedTopics?.includes(n.topicSlug)) return 'official';
@@ -166,17 +231,21 @@ export class TreeSyllabus {
       status: this.status(examId, n.nodeId),
     };
     if (n.patterns.length) out.questionPatterns = n.patterns;
+    if (n.added) out.added = true; // detail added below the verified source text
+    const superseded = this.supersededBy(examId, n.nodeId);
+    if (superseded) out.supersededBy = superseded;
     if (withCounts && out.hasChildren) out.conceptCount = this.leafIds(examId, n.nodeId).length;
     return out;
   }
 
-  tree(examId, fromId = null) {
+  /** `includeSuperseded`: practice screens — their question pools stay on superseded chapters. */
+  tree(examId, fromId = null, { includeSuperseded = false } = {}) {
     const build = (n) => ({
       ...this.publicNode(examId, n),
       children: this.childIds(examId, n.nodeId).map((id) => build(this.getNode(id))),
     });
     if (fromId) return this.isApplicable(examId, fromId) ? [build(this.getNode(fromId))] : null;
-    return this.chapters(examId).map(build);
+    return this.chapters(examId, { includeSuperseded }).map(build);
   }
 
   search(examId, query, { limit = 30 } = {}) {
@@ -184,7 +253,7 @@ export class TreeSyllabus {
     if (!q) return [];
     const hits = [];
     for (const n of this.nodes.values()) {
-      if (!this.isApplicable(examId, n.nodeId)) continue;
+      if (!this.isApplicable(examId, n.nodeId) || this.supersededBy(examId, n.nodeId)) continue;
       const en = norm(n.titleEn);
       const hi = norm(n.titleHi);
       const score = en.startsWith(q) || hi.startsWith(q) ? 0 : en.includes(q) || hi.includes(q) ? 1 : -1;
@@ -229,6 +298,7 @@ export class TreeSyllabus {
         const c = this.getNode(`${this.prefix}.${slug}`);
         if (!c) problems.push(`${examId}: unknown chapter ${slug}`);
         if (!STATUSES.includes(e.status)) problems.push(`${examId}.${slug}: bad status ${e.status}`);
+        if (e.supersededBy !== undefined && !/^[a-z]{2,3}$/.test(e.supersededBy)) problems.push(`${examId}.${slug}: bad supersededBy ${e.supersededBy}`);
         if (e.status === 'official' && !e.sources?.some((s) => /^(cen|ssc|ibps|sbi)_/.test(s))) {
           problems.push(`${examId}.${slug}: official without an official notification source`);
         }

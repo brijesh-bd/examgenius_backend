@@ -50,7 +50,8 @@ export function levelPlan(difficulty, count, mix = MIXED_DISTRIBUTION) {
 }
 
 export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports, config }) {
-  const subjectsOf = (exam) => getSyllabus(exam.id)?.subjects ?? [];
+  // Learning-only subjects (Computer Networks, Physics, …) are not mock-test sections.
+  const subjectsOf = (exam) => (getSyllabus(exam.id)?.subjects ?? []).filter((s) => !s.learningOnly);
   const practiceMarking = { marks: config.practice?.correctMark ?? 1, negative: config.practice?.negativeMark ?? 0.25 };
 
   function examOr404(examId) {

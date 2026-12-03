@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { findExam, getSyllabus } from './examService.js';
 import { ELIGIBLE, scopeFilter } from './questionBank.js';
+import { LeafSelection, singleLeaf } from './leafSelection.js';
 import { examStages } from './bankPools.js';
 
 /**
@@ -152,7 +153,8 @@ export function registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol
     if (!exam) throw httpError(404, 'Unknown exam');
     return exam;
   };
-  const subjectsOf = (examId) => getSyllabus(examId)?.subjects ?? [];
+  // Learning-only subjects have no bank pools; Practice keeps its existing subjects.
+  const subjectsOf = (examId) => (getSyllabus(examId)?.subjects ?? []).filter((s) => !s.learningOnly);
 
   /** Public learn session: no answers, except feedback for questions already answered. */
   async function publicLearn(s) {
@@ -202,6 +204,10 @@ export function registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol
     stage: z.string().max(40).optional(),
     subjectId: z.string().max(60).optional(),
     topicIds: z.array(z.string().max(80)).max(60).default([]),
+    // 'chapter' mode: the ONE selected final-level leaf (project-wide rule);
+    // a flat topic is accepted only for a subject without a syllabus tree.
+    nodeId: z.string().max(160).optional(),
+    selection: LeafSelection.optional(),
     difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('mixed'),
     language: z.enum(['en', 'hi']).default('en'),
     count: z.number().int().min(1).max(50).default(10),
@@ -234,8 +240,20 @@ export function registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol
       repeats = picked.length;
     } else {
       let topicIds;
-      if (body.mode === 'chapter') topicIds = body.topicIds;
-      else if (body.mode === 'subject') topicIds = subjects.find((s) => s.id === body.subjectId)?.topics.map((t) => t.id) ?? [];
+      // Leaf scope (chapter mode): the leaf (direct) + its ancestors and the
+      // chapter's untagged questions (inherited); never siblings.
+      let leafScope = null;
+      if (body.mode === 'chapter' && body.nodeId) {
+        // Single-leaf request: validated (one leaf, right hierarchy).
+        const one = singleLeaf(exam, subjects, { nodeIds: [body.nodeId], subjectId: body.subjectId ?? null, selection: body.selection ?? null });
+        const path = one.tree.pathOf(one.nodeId);
+        topicIds = [one.tree.practiceTopic(exam.id, path[0].nodeId).id];
+        leafScope = { nodeIds: [one.nodeId], inheritedNodeIds: path.slice(0, -1).map((p) => p.nodeId), includeUntagged: true };
+      } else if (body.mode === 'chapter') {
+        // Chapter-level practice pools (flat topics) stay until every flat
+        // topic is mapped to tree leaves (see report, 2026-12-02).
+        topicIds = body.topicIds;
+      } else if (body.mode === 'subject') topicIds = subjects.find((s) => s.id === body.subjectId)?.topics.map((t) => t.id) ?? [];
       else if (body.mode === 'mixed') topicIds = body.subjectId
         ? subjects.find((s) => s.id === body.subjectId)?.topics.map((t) => t.id) ?? []
         : [...topicInfo.keys()];
@@ -251,7 +269,7 @@ export function registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol
 
       const attempted = await history.ids(userId, { examId: exam.id, attempts: { $gt: 0 } });
       const difficulty = body.difficulty === 'mixed' ? null : body.difficulty;
-      const base = { topicIds, difficulty, language: body.language, eligibleOnly: true, examId: exam.id, stage };
+      const base = { topicIds, difficulty, language: body.language, eligibleOnly: true, examId: exam.id, stage, ...(leafScope ?? {}) };
       picked = await bank.pick({ ...base, count: body.count, excludeIds: attempted });
       if (picked.length < body.count && body.allowRepeat) {
         const again = await bank.pick({ ...base, count: body.count - picked.length, excludeIds: picked.map((q) => q.bankId) });

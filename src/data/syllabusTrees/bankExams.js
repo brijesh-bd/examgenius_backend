@@ -14,6 +14,8 @@
  * (product decision, not an IBPS statement).
  */
 import { BANKING_IT_CHAPTERS, GATE_CHAPTERS } from './professionalIt.js';
+import { CN_CHAPTERS } from './computerNetworks.js';
+import { IT_SUBJECTS, IT_SUPERSEDES } from './itSubjects.js';
 
 export const BANK_SOURCES = {
   ibps_po_xvi: {
@@ -199,6 +201,13 @@ const rec = (src, stages, slugs) =>
   Object.fromEntries(slugs.map((c) => [c, { status: S, sources: [src], childStatus: S, stages }]));
 const draft = (stages, slugs) =>
   Object.fromEntries(slugs.map((c) => [c, { status: 'draft', sources: [], childStatus: 'draft', stages }]));
+/**
+ * Marks chapters replaced by a dedicated subject: hidden from this exam's
+ * navigation and search (no duplicate), but still applicable — their ids,
+ * notes, progress and questions keep resolving by direct access.
+ */
+const supersede = (map, bySlug) =>
+  Object.fromEntries(Object.entries(map).map(([slug, e]) => [slug, bySlug[slug] ? { ...e, supersededBy: bySlug[slug] } : e]));
 /** Merge stage lists when a chapter appears in several stages. */
 const merge = (...maps) => {
   const out = {};
@@ -256,6 +265,10 @@ export const BANK_EXAM_SYLLABUS = {
       general_awareness: draft(['single'], GA),
       banking_awareness: draft(['single'], BANKING_GA),
       computer: draft(['single'], COMPUTER_ALL),
+      // Dedicated Computer Networks subject: draft like the rest of this exam (not published/promoted).
+      computer_networks: draft(['single'], CN_CHAPTERS),
+      // Dedicated IT subjects (Stage 3a): draft as well.
+      ...Object.fromEntries(IT_SUBJECTS.map((s) => [s.id, draft(['single'], s.chapters)])),
     },
   },
   ibps_so_it: {
@@ -264,7 +277,10 @@ export const BANK_EXAM_SYLLABUS = {
       english: rec('ibps_spl_xv', P, ENGLISH_OBJ),
       reasoning: rec('ibps_spl_xv', P, REASONING_MAINS),
       quant: rec('ibps_spl_xv', P, QUANT_DI_MAINS),
-      professional_it: rec('ibps_spl_xv', M, [...GATE_CHAPTERS, ...BANKING_IT_CHAPTERS]),
+      professional_it: supersede(rec('ibps_spl_xv', M, [...GATE_CHAPTERS, ...BANKING_IT_CHAPTERS]), { computer_networks: 'cn', ...IT_SUPERSEDES }),
+      // Recommended coverage of "Professional Knowledge" (supplementary, NOT an officially verified syllabus).
+      computer_networks: rec('ibps_spl_xv', M, CN_CHAPTERS),
+      ...Object.fromEntries(IT_SUBJECTS.map((s) => [s.id, rec('ibps_spl_xv', M, s.chapters)])),
     },
   },
   // "Digital" awareness is named inside the PO Mains GA section → digital banking only.

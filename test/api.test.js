@@ -651,7 +651,8 @@ test('bank source: stored questions only — never AI; repeats allowed; 409 when
 
   // B practises from the bank: same questions, no AI call, no answers leak.
   const avail = await strict('GET', '/questions/bank/availability?examId=ssc_cgl&topicIds=quant.percentage&difficulty=hard', undefined, b);
-  assert.deepEqual(avail.body, { available: 5, unseen: 5 });
+  // Topic mode (no node scope): every question is direct (direct / inherited added in Step 3.0).
+  assert.deepEqual(avail.body, { available: 5, unseen: 5, direct: 5, inherited: 0 });
   const forB = await gen(b);
   assert.equal(forB.status, 201);
   assert.equal(forB.body.questionSource, 'bank');

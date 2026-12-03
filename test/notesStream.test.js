@@ -273,7 +273,8 @@ async function stream(user, payload, { stopAfter = null } = {}) {
   }
   return { status: res.status, events, aborted };
 }
-const NODE = 'gs.physics.work_energy';
+// Leaf nodes only (single-subtopic Study Notes, 2026-12-02).
+const NODE = 'gs.physics.work_energy.work.work_def';
 const req = (key, extra = {}) => ({ examId: 'rrb_group_d', nodeId: NODE, language: 'en', requestKey: key, ...extra });
 const names = (r) => r.events.map((e) => (e.name === 'status' ? `status:${e.data.stage}` : e.name));
 const done = (r) => r.events.find((e) => e.name === 'done')?.data;
@@ -342,7 +343,7 @@ test('app disconnects mid-stream: generation finishes and saves; reconnect with 
   let release;
   fake.gate = new Promise((r) => (release = r));
   const before = fake.calls;
-  const payload = req('drop-a-0001', { nodeId: 'gs.physics.motion' });
+  const payload = req('drop-a-0001', { nodeId: 'gs.physics.motion.projectile.projectile_basics' });
   const first = await stream('a', payload, { stopAfter: (ev) => ev.some((e) => e.name === 'partial') });
   assert.ok(first.aborted);
   release();
@@ -358,11 +359,11 @@ test('app disconnects mid-stream: generation finishes and saves; reconnect with 
 test('AI failure → error event with a specific code; nothing saved; invalid ids → 400 before streaming', async () => {
   const notesBefore = await db.studyNotes.countDocuments({});
   fake.failNext = new AiServiceError('HTTP 503 UNAVAILABLE: high demand', true);
-  const r = await stream('c', req('fail-c-0001', { nodeId: 'gs.physics.light' }));
+  const r = await stream('c', req('fail-c-0001', { nodeId: 'gs.physics.light.eye.eye_defects' }));
   const err = r.events.find((e) => e.name === 'error');
   assert.equal(err.data.code, 'AI_OVERLOADED');
   fake.failNext = Object.assign(new GenerationError('The AI stream was interrupted. Nothing was saved.'), { interrupted: true });
-  const r2 = await stream('c', req('fail-c-0002', { nodeId: 'gs.physics.light' }));
+  const r2 = await stream('c', req('fail-c-0002', { nodeId: 'gs.physics.light.eye.eye_defects' }));
   assert.equal(r2.events.find((e) => e.name === 'error').data.code, 'AI_INTERRUPTED');
   assert.equal(await db.studyNotes.countDocuments({}), notesBefore);
   const bad = await stream('c', req('fail-c-0003', { nodeId: 'gs.nope' }));
@@ -381,14 +382,14 @@ test('progress: nodes with SAVED notes per exam × subject; failures not counted
   assert.ok(mine && mine.latestNoteId && mine.notes >= 1, 'saved note is reported');
   // A retry with the same request key returns the saved note: no second note.
   const before = mine.notes;
-  await stream('a', req('progress-a-0001', { nodeId: 'gs.physics.sound' }));
-  await stream('a', req('progress-a-0001', { nodeId: 'gs.physics.sound' }));
+  await stream('a', req('progress-a-0001', { nodeId: 'gs.physics.sound.waves.echo' }));
+  await stream('a', req('progress-a-0001', { nodeId: 'gs.physics.sound.waves.echo' }));
   const after = await get('a', '/notes/progress/rrb_group_d/general_science');
   assert.equal(after.json.nodes.find((n) => n.nodeId === NODE).notes, before);
-  assert.equal(after.json.nodes.find((n) => n.nodeId === 'gs.physics.sound').notes, 1);
-  // Student c only had failed generations (gs.physics.light): nothing counted.
+  assert.equal(after.json.nodes.find((n) => n.nodeId === 'gs.physics.sound.waves.echo').notes, 1);
+  // Student c only had failed generations (gs.physics.light.eye.eye_defects): nothing counted.
   const c = await get('c', '/notes/progress/rrb_group_d/general_science');
-  assert.ok(!c.json.nodes.some((n) => n.nodeId === 'gs.physics.light'));
+  assert.ok(!c.json.nodes.some((n) => n.nodeId === 'gs.physics.light.eye.eye_defects'));
   // Another exam / subject is separate; unknown subject → 404; login required.
   assert.deepEqual((await get('a', '/notes/progress/rrb_group_d/reasoning')).json.nodes, []);
   assert.equal((await get('a', '/notes/progress/rrb_group_d/nope')).status, 404);

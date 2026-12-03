@@ -165,6 +165,12 @@ test('first-time student: dashboard counts come from the shared bank', async () 
   for (const s of r.body.subjects) assert.equal(s.available.total, 30, s.id);
   assert.equal(r.body.patterns[0].available, true);
   assert.equal(r.body.activeSessionId, null);
+  // Learning-only subjects (Computer Networks, Physics/Chemistry/Biology) are never mock sections;
+  // the exams keep exactly their previous mock subjects (General Science, Professional Knowledge …).
+  const gd = await call('GET', '/mock/dashboard?examId=rrb_group_d&language=en', undefined, token);
+  assert.deepEqual(gd.body.subjects.map((s) => s.id), ['quant', 'reasoning', 'general_science', 'general_awareness']);
+  const so = await call('GET', '/mock/dashboard?examId=ibps_so_it&language=en', undefined, token);
+  assert.deepEqual(so.body.subjects.map((s) => s.id), ['reasoning', 'english', 'quant', 'professional_it']);
   // Hindi pool is separate.
   const hi = await call('GET', '/mock/dashboard?examId=ssc_cgl&language=hi', undefined, token);
   assert.equal(hi.body.totalAvailable, 0);

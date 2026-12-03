@@ -2,6 +2,8 @@
 import { JE_CIVIL, JE_ELECTRICAL, JE_MECHANICAL } from './syllabusTrees/sscJe.js';
 import { SSC_FINANCE_ECONOMICS, SSC_STATISTICS } from './syllabusTrees/sscLibraries.js';
 import { BANK_HINDI } from './syllabusTrees/bankLibraries.js';
+import { BIOLOGY, CHEMISTRY, PHYSICS } from './syllabusTrees/scienceSubjects.js';
+import { IT_SUBJECTS } from './syllabusTrees/itSubjects.js';
 
 /**
  * Bump when topics or units change (ids must stay stable: practice, the
@@ -14,6 +16,14 @@ const _subject = (id, name, topics) => ({
   name,
   topics: Object.entries(topics).map(([slug, topicName]) => ({ id: `${id}.${slug}`, name: topicName })),
 });
+/**
+ * Learning-only subject (Study Notes, Quick Revision, syllabus tree): not part
+ * of mock tests or bank-based practice, which keep their existing subjects
+ * (e.g. general_science, professional_it) and question pools unchanged.
+ * Adding such a subject does not change any existing id, so SYLLABUS_VERSION
+ * is not bumped (that would orphan every shared notes / revision cache key).
+ */
+const _learningOnly = (subject) => ({ ...subject, learningOnly: true });
 
 const _arithmetic = {
   'percentage': 'Percentage',
@@ -174,6 +184,34 @@ const _professionalIt = _subject('professional_it', 'Professional Knowledge (IT)
   'security': 'Information Security',
 });
 
+// Dedicated Computer Networks subject: one flat topic per tree chapter
+// (cn tree, syllabusTrees/computerNetworks.js). professional_it.networking stays.
+const _computerNetworks = _learningOnly(_subject('computer_networks', 'Computer Networks', {
+  'introduction': 'Introduction to Computer Networks',
+  'models': 'Network Models and Architectures',
+  'physical': 'Physical Layer and Transmission Media',
+  'data_link': 'Data Link Layer and Error Control',
+  'mac_ethernet': 'MAC, Ethernet and Switching',
+  'network_layer': 'Network Layer and IP Addressing',
+  'routing': 'Routing and Routing Protocols',
+  'transport': 'Transport Layer – TCP and UDP',
+  'application': 'Application Layer and Network Protocols',
+  'security': 'Network Security',
+  'wireless': 'Wireless and Mobile Networks',
+  'devices_advanced': 'Network Devices, Troubleshooting and Advanced Concepts',
+}));
+
+// Dedicated Physics / Chemistry / Biology subjects: one flat topic per tree
+// chapter (syllabusTrees/scienceSubjects.js). general_science stays for the
+// same exams (mock tests and practice pools use its topics).
+const _chapterTopics = (text) =>
+  Object.fromEntries([...text.matchAll(/^C ([a-z0-9_]+) \| ([^|]+) \|/gm)].map((m) => [m[1], m[2].trim()]));
+const _physics = _learningOnly(_subject('physics', 'Physics', _chapterTopics(PHYSICS)));
+const _chemistry = _learningOnly(_subject('chemistry', 'Chemistry', _chapterTopics(CHEMISTRY)));
+const _biology = _learningOnly(_subject('biology', 'Biology', _chapterTopics(BIOLOGY)));
+// Dedicated IT subjects (syllabusTrees/itSubjects.js): learning-only, IT officer exams.
+const _itSubjects = IT_SUBJECTS.map((s) => _learningOnly(_subject(s.id, s.name, _chapterTopics(s.text))));
+
 const _technicalAlp = _subject('technical', 'Basic Science & Engineering', {
   'units_measurements': 'Units & Measurements',
   'basic_electricity': 'Basic Electricity',
@@ -227,9 +265,9 @@ export const examSubjects = {
   // Railway subject lists follow the exam-wise coverage (syllabus-drafts/coverage.md):
   // NTPC has General Science inside GA; ALP CBT-1 has no GA (2026 pattern).
   'rrb_ntpc': [_quantRailway, _reasoningGeneral, _generalAwareness],
-  'rrb_group_d': [_quantRailway, _reasoningGeneral, _generalScience, _generalAwareness],
-  'rrb_alp': [_quantRailway, _reasoningGeneral, _generalScience, _technicalAlp],
-  'rrb_je': [_quantRailway, _reasoningGeneral, _generalAwareness, _generalScience, _technicalJe],
+  'rrb_group_d': [_quantRailway, _reasoningGeneral, _generalScience, _generalAwareness, _physics, _chemistry, _biology],
+  'rrb_alp': [_quantRailway, _reasoningGeneral, _generalScience, _technicalAlp, _physics, _chemistry, _biology],
+  'rrb_je': [_quantRailway, _reasoningGeneral, _generalAwareness, _generalScience, _technicalJe, _physics, _chemistry, _biology],
   'rrb_tech_gr1_signal': [_quantRailway, _reasoningGeneral, _generalAwareness],
   'rrb_tech_gr3': [_quantRailway, _reasoningGeneral, _generalAwareness, _generalScience],
   // CEN 08/2026 sections (concept trees in syllabusTrees/stationMaster.js).
@@ -265,8 +303,8 @@ export const examSubjects = {
   'ibps_rrb_clerk': [..._bankCore, _hindi, _computer],
   'sbi_po': [..._bankCore, _computer],
   'sbi_clerk': [..._bankCore, _computer],
-  'ibps_so_it': [_reasoningBanking, _english, _quantBanking, _professionalIt],
-  'ibps_rrb_so_it': [_professionalIt, _reasoningBanking, _quantBanking, _english, _hindi, _bankGeneralAwareness, _bankingAwareness, _computer],
+  'ibps_so_it': [_reasoningBanking, _english, _quantBanking, _professionalIt, _computerNetworks, ..._itSubjects],
+  'ibps_rrb_so_it': [_professionalIt, _reasoningBanking, _quantBanking, _english, _hindi, _bankGeneralAwareness, _bankingAwareness, _computer, _computerNetworks, ..._itSubjects],
 };
 
 // ── Learning units ──────────────────────────────────────────────────────────

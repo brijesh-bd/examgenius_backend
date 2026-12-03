@@ -1,21 +1,25 @@
 // Quick Revision API (works for every exam in the catalog; nothing exam-specific).
 //   GET  /revision/tree?examId&language          subjects → chapters → units, with availability + my progress
-//   GET  /revision/content?examId&itemId&language  shared copy (404 REVISION_NOT_GENERATED when none)
-//   POST /revision/generate {examId,itemId,language}  cache → else AI → validate → publish
+//   GET  /revision/content?examId&itemId&language  shared copy (404 REVISION_NOT_GENERATED when none;
+//        a copy of an older revision version is served with outdated: true)
+//   POST /revision/generate {examId,itemId,language}  current-version cache → else AI → validate → publish
 //   PUT  /revision/progress {examId,itemId,language,bookmarked?,revised?}
 //   GET  /revision/search?examId&language&q
 //   GET  /revision/library?category[&examId&bookmarked]   (My Library → Quick Revision)
 //   GET  /revision/library/summary
 //   GET  /admin/revision?status   POST /admin/revision/:id/review
+import crypto from 'node:crypto';
+
 import { z } from 'zod';
 
 import { findExam, findLearningItem, getSyllabus, learningItems } from './examService.js';
 import { SYLLABUS_VERSION } from '../data/syllabus.js';
+import { subjectSuperseded } from '../data/syllabusTrees/index.js';
 import { RevisionStore, revisionText, subjectKind } from './quickRevision.js';
 
 const Lang = z.enum(['en', 'hi']);
 
-export function registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, store, generator, notesQuota, categoryIds }) {
+export function registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, store, generator, notesQuota, categoryIds, jobs = null, leasePollMs = 2000, leaseWaitMs = 5 * 60_000 }) {
   function resolve(examId, itemId) {
     const exam = findExam(examId);
     if (!exam) throw httpError(404, 'Unknown exam');
@@ -76,7 +80,9 @@ export function registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, s
     const q = z.object({ examId: z.string().max(60), language: Lang.default('en') }).parse(req.query);
     const exam = findExam(q.examId);
     if (!exam) throw httpError(404, 'Unknown exam');
-    const subjects = getSyllabus(exam.id)?.subjects ?? [];
+    // A subject replaced by dedicated subjects (General Science → Physics/Chemistry/Biology) is not listed twice;
+    // its existing revision copies still open by chapter id (content, search, Library).
+    const subjects = (getSyllabus(exam.id)?.subjects ?? []).filter((s) => !subjectSuperseded(exam.id, s.id));
     const allIds = [];
     const tree = subjects.map((s) => {
       const units = learningItems(exam.id, s.id)?.items ?? [];
@@ -119,19 +125,52 @@ export function registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, s
   api.get('/revision/content', requireAuth, async (req, res) => {
     const q = z.object({ examId: z.string().max(60), itemId: z.string().max(160), language: Lang.default('en') }).parse(req.query);
     const meta = resolve(q.examId, q.itemId);
-    const doc = await store.current(RevisionStore.key({ itemId: meta.item.id, language: q.language, syllabusVersion: SYLLABUS_VERSION }));
-    if (!doc) throw httpError(404, 'No revision for this chapter yet', 'REVISION_NOT_GENERATED');
+    // A copy from an older revision version is still served (outdated: true);
+    // the student may ask for the new format via POST /revision/generate.
+    const found = await store.readable({ itemId: meta.item.id, language: q.language, syllabusVersion: SYLLABUS_VERSION });
+    if (!found) throw httpError(404, 'No revision for this chapter yet', 'REVISION_NOT_GENERATED');
     await remember(req.user._id, meta, q.language);
     const p = (await store.progressFor(req.user._id, meta.exam.id, q.language)).find((x) => x.itemId === meta.item.id);
-    res.json({ ...publicCopy(doc, meta), source: 'cache', bookmarked: Boolean(p?.bookmarked), revised: Boolean(p?.revised) });
+    res.json({ ...publicCopy(found.doc, meta), source: 'cache', outdated: found.outdated, bookmarked: Boolean(p?.bookmarked), revised: Boolean(p?.revised) });
   });
 
-  // One generation per key at a time (two students opening the same chapter wait for one AI call).
+  // One generation per key at a time. In this process: the inflight map (two
+  // students opening the same chapter wait for one AI call). Across backend
+  // instances: a lease in section_jobs (_id "revision:<key>"); the other
+  // instance polls until the copy is published, or takes over an expired /
+  // failed lease. Without `jobs` only the map is used.
   const inflight = new Map();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  /** { doc } when a copy was published meanwhile, else { owner } — this caller may generate. */
+  async function claim(key) {
+    if (!jobs) return { owner: null };
+    const owner = crypto.randomUUID();
+    const jobId = `revision:${key}`;
+    const deadline = Date.now() + leaseWaitMs;
+    for (;;) {
+      const doc = await store.current(key);
+      if (doc) return { doc };
+      if (await jobs.acquire(jobId, owner, { feature: 'revision' })) {
+        const late = await store.current(key); // published between the check and the lease
+        if (!late) return { owner };
+        await jobs.finish(jobId, owner, { state: 'done' });
+        return { doc: late };
+      }
+      if (Date.now() > deadline) throw httpError(503, 'This revision is being prepared. Please try again in a minute.', 'REVISION_BUSY');
+      await sleep(leasePollMs);
+    }
+  }
 
   api.post('/revision/generate', requireAuth, async (req, res) => {
     const body = z.object({ examId: z.string().max(60), itemId: z.string().max(160), language: Lang.default('en') }).parse(req.body);
     const meta = resolve(body.examId, body.itemId);
+    // Project-wide rule: ONE final-level item. A chapter split into learning
+    // units is a parent (its units are the leaves) → no new chapter-level copy.
+    // Existing chapter copies stay readable via GET /revision/content.
+    if (!meta.item.unitName && (learningItems(meta.exam.id, meta.subject.id)?.items ?? []).some((u) => u.topicId === meta.item.topicId && u.unitName)) {
+      throw httpError(400, 'Select one final-level unit of this chapter.', 'NOT_LEAF');
+    }
     const key = RevisionStore.key({ itemId: meta.item.id, language: body.language, syllabusVersion: SYLLABUS_VERSION });
 
     let doc = await store.current(key);
@@ -142,24 +181,34 @@ export function registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, s
         // Registered synchronously (no await since the has() check), so a
         // concurrent request for the same chapter always waits for this one.
         const work = (async () => {
-          // Only a NEW AI generation uses the student's notes quota.
-          await notesQuota?.check(req.user._id);
-          const out = await generator.generate({ exam: meta.exam, subject: meta.subject, chapter: d.chapter, scope: d.scope, language: body.language, kind: d.kind });
-          const { doc: saved, created } = await store.publish({
-            key,
-            itemId: meta.item.id,
-            topicId: meta.item.topicId,
-            subjectId: meta.subject.id,
-            chapter: d.chapter,
-            kind: d.kind,
-            language: body.language,
-            syllabusVersion: SYLLABUS_VERSION,
-            examIds: [meta.exam.id],
-            content: out.content,
-            quality: out.quality,
-            model: out.model ?? null,
-          });
-          return { saved, created };
+          const claimed = await claim(key);
+          if (claimed.doc) return { saved: claimed.doc, created: false };
+          const jobId = `revision:${key}`;
+          try {
+            // Only a NEW AI generation uses the student's notes quota.
+            await notesQuota?.check(req.user._id);
+            const out = await generator.generate({ exam: meta.exam, subject: meta.subject, chapter: d.chapter, scope: d.scope, language: body.language, kind: d.kind });
+            const { doc: saved, created } = await store.publish({
+              key,
+              itemId: meta.item.id,
+              topicId: meta.item.topicId,
+              subjectId: meta.subject.id,
+              chapter: d.chapter,
+              kind: d.kind,
+              language: body.language,
+              syllabusVersion: SYLLABUS_VERSION,
+              examIds: [meta.exam.id],
+              content: out.content,
+              quality: out.quality,
+              model: out.model ?? null,
+            });
+            if (claimed.owner) await jobs.finish(jobId, claimed.owner, { state: 'done' });
+            return { saved, created };
+          } catch (err) {
+            // Release the lease now so a retry (here or on another instance) need not wait for it to expire.
+            if (claimed.owner) await jobs.finish(jobId, claimed.owner, { state: err?.code === 'AI_INCOMPLETE' ? 'validation_failed' : 'failed', error: err?.message }).catch(() => {});
+            throw err;
+          }
         })();
         inflight.set(key, work);
         work.finally(() => inflight.delete(key)).catch(() => {});
@@ -174,7 +223,7 @@ export function registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, s
     // Opening it adds it to My Library → Quick Revision (per student).
     await remember(req.user._id, meta, body.language);
     const p = (await store.progressFor(req.user._id, meta.exam.id, body.language)).find((x) => x.itemId === meta.item.id);
-    res.status(source === 'ai' ? 201 : 200).json({ ...publicCopy(doc, meta), source, bookmarked: Boolean(p?.bookmarked), revised: Boolean(p?.revised) });
+    res.status(source === 'ai' ? 201 : 200).json({ ...publicCopy(doc, meta), source, outdated: false, bookmarked: Boolean(p?.bookmarked), revised: Boolean(p?.revised) });
   });
 
   // ── Progress ─────────────────────────────────────────────────────────────
@@ -214,8 +263,8 @@ export function registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, s
     const results = [];
     // Chapter names first (works before anything is generated).
     for (const [id, n] of names) if (n.name.toLowerCase().includes(needle)) results.push({ itemId: id, ...n, available: false, snippet: null });
-    const keys = ids.map((itemId) => RevisionStore.key({ itemId, language: q.language, syllabusVersion: SYLLABUS_VERSION }));
-    const docs = await store.col.find({ key: { $in: keys }, status: { $in: RevisionStore.SERVED } }, { projection: { itemId: 1, content: 1 } }).toArray();
+    // Newest readable copy per chapter (older revision versions included).
+    const docs = await store.servedFor(ids, q.language, SYLLABUS_VERSION, { content: 1 });
     for (const d of docs) {
       const text = revisionText(d.content);
       const at = text.toLowerCase().indexOf(needle);

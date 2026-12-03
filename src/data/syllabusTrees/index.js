@@ -11,6 +11,10 @@ import { JE_CIVIL, JE_ELECTRICAL, JE_MECHANICAL } from './sscJe.js';
 import { SSC_EXAM_SYLLABUS, SSC_SCHEMES, SSC_SOURCES } from './sscExams.js';
 import { BANK_AWARENESS, BANK_COMPUTER, BANK_ENGLISH_CHAPTERS, BANK_HINDI, BANK_QUANT, BANK_REASONING } from './bankLibraries.js';
 import { PROFESSIONAL_IT } from './professionalIt.js';
+import { COMPUTER_NETWORKS, CN_CROSS_LINKS, CN_LEGACY } from './computerNetworks.js';
+import { BIOLOGY, CHEMISTRY, GS_CROSS_LINKS, GS_MAP, GS_RETAINED, PHYSICS } from './scienceSubjects.js';
+import { IT_LEGACY, IT_SUBJECTS } from './itSubjects.js';
+import { STATISTICS_ADDITIONS } from './statisticsAdditions.js';
 import { BANK_EXAM_SYLLABUS, BANK_PATTERNS, BANK_SCHEMES, BANK_SOURCES, examPattern } from './bankExams.js';
 
 /**
@@ -36,8 +40,9 @@ const mappingFor = (subjectId, sets) =>
   );
 const difficulty = Object.fromEntries(Object.entries(ALL_EXAMS).map(([id, e]) => [id, e.difficulty]));
 
-const make = (syllabusId, prefix, subjectId, text, sets = [RAILWAY]) =>
-  new TreeSyllabus({ syllabusId, prefix, subjectId, text, mapping: mappingFor(subjectId, sets), difficulty });
+// `additions`: detail inserted below the verified source text (in-place deepening; ids unchanged).
+const make = (syllabusId, prefix, subjectId, text, sets = [RAILWAY], additions = null) =>
+  new TreeSyllabus({ syllabusId, prefix, subjectId, text, mapping: mappingFor(subjectId, sets), difficulty, additions });
 
 /** Railway Mathematics behind the same interface. */
 class MathAdapter {
@@ -137,7 +142,8 @@ export const SYLLABI = [
   // Banking formats + descriptive appended; mapped only for banking exams.
   make('english', 'en', 'english', ENGLISH + BANK_ENGLISH_CHAPTERS, [SSC, BANK]),
   make('ssc_computer', 'ck', 'computer', SSC_COMPUTER, [SSC]),
-  make('ssc_statistics', 'st', 'statistics', SSC_STATISTICS, [SSC]),
+  // Official chapter headings + added (supplementary) topics/subtopics, 2026-12-02.
+  make('ssc_statistics', 'st', 'statistics', SSC_STATISTICS, [SSC], STATISTICS_ADDITIONS),
   make('ssc_finance_economics', 'fe', 'finance_economics', SSC_FINANCE_ECONOMICS, [SSC]),
   make('ssc_je_civil', 'jc', 'je_civil', JE_CIVIL, [SSC]),
   make('ssc_je_electrical', 'jl', 'je_electrical', JE_ELECTRICAL, [SSC]),
@@ -149,7 +155,93 @@ export const SYLLABI = [
   make('bank_awareness', 'ba', 'banking_awareness', BANK_AWARENESS, [BANK]),
   make('bank_computer', 'bc', 'computer', BANK_COMPUTER, [BANK]),
   make('professional_it', 'pk', 'professional_it', PROFESSIONAL_IT, [BANK]),
+  // Dedicated subject (2026-12-02) with its own syllabus version; replaces
+  // pk.computer_networks in IBPS SO IT navigation (old ids still resolve).
+  Object.assign(make('computer_networks', 'cn', 'computer_networks', COMPUTER_NETWORKS, [BANK]), { version: 1 }),
+  // Dedicated science subjects (2026-12-02) with their own syllabus versions;
+  // replace the gs chapters in Group D / ALP / JE navigation (old ids still resolve).
+  Object.assign(make('physics', 'ph', 'physics', PHYSICS), { version: 1 }),
+  Object.assign(make('chemistry', 'ch', 'chemistry', CHEMISTRY), { version: 1 }),
+  Object.assign(make('biology', 'bi', 'biology', BIOLOGY), { version: 1 }),
+  // Dedicated IT subjects (Stage 3a) for the IT officer exams; replace the
+  // matching professional_it chapters in IBPS SO IT navigation (old ids still resolve).
+  ...IT_SUBJECTS.map((s) => Object.assign(make(s.id, s.prefix, s.id, s.text, [BANK]), { version: 1 })),
 ];
+
+/**
+ * gs.* → ph/ch/bi, resolved once from GS_MAP: listed nodes map as given;
+ * other nodes take the unique same-slug node inside their parent's target
+ * (exact), else inherit the parent's target (partial). GS_RETAINED stays in gs.
+ */
+function resolveGsLegacy() {
+  const gs = SYLLABI.find((s) => s.syllabusId === 'railway_general_science');
+  const byPrefix = Object.fromEntries(SYLLABI.filter((s) => ['ph', 'ch', 'bi'].includes(s.prefix)).map((s) => [s.prefix, s]));
+  const treeOf = (id) => byPrefix[String(id).split('.')[0]];
+  const nodeOf = (id) => (byPrefix[id] ? { slug: id, titleEn: '' } : treeOf(id)?.getNode(id));
+  const below = (id) => {
+    const t = treeOf(id);
+    const out = [];
+    const walk = (x) => (t.children.get(x) ?? []).forEach((k) => out.push(k) && walk(k));
+    walk(id);
+    return out;
+  };
+  const out = new Map();
+  const nodes = [...gs.nodes.values()].sort((a, b) => a.nodeId.split('.').length - b.nodeId.split('.').length);
+  for (const n of nodes) {
+    const rel = n.nodeId.slice(3);
+    if (GS_RETAINED.some((r) => rel === r || rel.startsWith(`${r}.`))) continue;
+    if (GS_MAP[rel]) {
+      const t = nodeOf(GS_MAP[rel]);
+      const same = t && (t.slug === n.slug || t.titleEn.toLowerCase() === n.titleEn.toLowerCase());
+      out.set(n.nodeId, { to: [GS_MAP[rel]], match: same ? 'exact' : 'partial' });
+      continue;
+    }
+    const base = out.get(n.parentId)?.to[0];
+    if (!base) continue;
+    const hit = below(base).filter((id) => id.split('.').pop() === n.slug);
+    out.set(n.nodeId, hit.length === 1 ? { to: hit, match: 'exact' } : { to: [base], match: 'partial' });
+  }
+  return out;
+}
+const GS_LEGACY = resolveGsLegacy();
+const LEGACY = new Map([...Object.entries(CN_LEGACY), ...GS_LEGACY, ...Object.entries(IT_LEGACY)]);
+const CROSS = { ...CN_CROSS_LINKS, ...GS_CROSS_LINKS };
+
+/**
+ * Old node → its place in a dedicated subject, or null.
+ * { nodeId, targets: [ids], match: 'exact'|'partial' }. Read-only: nothing is
+ * moved, copied or re-tagged; callers use it to link old notes / questions.
+ */
+export function legacyTargets(nodeId) {
+  const m = LEGACY.get(nodeId);
+  return m ? { nodeId, targets: [...m.to], match: m.match } : null;
+}
+
+/** New node → the old nodes that map onto it (exact first). */
+export function legacySources(nodeId) {
+  return [...LEGACY]
+    .filter(([, m]) => m.to.includes(nodeId))
+    .map(([from, m]) => ({ nodeId: from, match: m.match }))
+    .sort((a, b) => (a.match === 'exact' ? -1 : 0) - (b.match === 'exact' ? -1 : 0));
+}
+
+/** "See also" links that do not move content (e.g. Information Security → Network Security). */
+export function crossLinks(nodeId) {
+  return [...(CROSS[nodeId] ?? [])];
+}
+
+/**
+ * True when every chapter of this exam's tree for the subject is superseded
+ * by a dedicated subject (e.g. General Science → Physics/Chemistry/Biology).
+ * The subject stays in the exam data (mock tests, practice pools); learning
+ * screens hide it so it is not listed twice.
+ */
+export function subjectSuperseded(examId, subjectId) {
+  const tree = syllabusFor(examId, subjectId);
+  if (!tree?.childIds) return false;
+  const all = tree.childIds(examId, tree.prefix);
+  return all.length > 0 && tree.chapters(examId).length === 0;
+}
 
 export { SUBJECT_NAMES, TREE_SOURCES, EXAM_SYLLABUS, SSC_EXAM_SYLLABUS, SSC_SOURCES, SSC_SCHEMES };
 export { BANK_EXAM_SYLLABUS, BANK_PATTERNS, BANK_SCHEMES, BANK_SOURCES };

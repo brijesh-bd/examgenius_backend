@@ -19,6 +19,7 @@ import { NOTE_SECTIONS, NOTES_TEXT_FORMAT, buildNotesPrompt, completeSystemPromp
 import { TopicSummaryStore, checkSummary } from '../src/services/topicSummary.js';
 import { AiServiceError, GenerationError } from '../src/services/questionGenerator.js';
 import { templateFor } from '../src/data/contentTemplates.js';
+import { syllabusFor } from '../src/data/syllabusTrees/index.js';
 
 const body = 'Work is done when a force moves its point of application through a displacement. '.repeat(8);
 const fullContent = (n = 6) => ({
@@ -157,7 +158,8 @@ async function call(method, path, payload, auth = token) {
   return { status: res.status, body: text ? JSON.parse(text) : null };
 }
 
-const NODE = 'ga.general_science';
+// Notes are generated for ONE leaf only (2026-12-02); parent nodes are rejected (NOT_LEAF).
+const NODE = 'ga.general_science.physics.physics_basics';
 
 test('complete notes for a syllabus node: all sections, sub-tree scope, saved once, labelled complete', async () => {
   const req = { examId: 'rrb_ntpc', nodeId: NODE, language: 'en', coverage: 'complete', requestKey: 'complete-key-0001' };
@@ -166,7 +168,7 @@ test('complete notes for a syllabus node: all sections, sub-tree scope, saved on
   const sent = fakeNotes.calls.at(-1);
   assert.equal(sent.coverage, 'complete');
   assert.deepEqual(sent.sections, NOTE_SECTIONS, 'no section picker: everything');
-  assert.ok(sent.scope.split('\n').length > 3, 'the whole sub-tree is in scope');
+  assert.ok(sent.scope.trim().length > 0, 'the selected leaf is the scope');
   assert.ok(sent.subjectGuide.startsWith('GENERAL SCIENCE'));
   const saved = await db.studyNotes.findOne({ _id: r.body.id });
   assert.equal(saved.coverage, 'complete');
@@ -179,6 +181,41 @@ test('complete notes for a syllabus node: all sections, sub-tree scope, saved on
   // Invalid node → 400 before any AI call.
   assert.equal((await call('POST', '/notes/generate', { ...req, nodeId: 'ga.nope', requestKey: 'complete-key-0002' })).status, 400);
   assert.equal(fakeNotes.calls.length, calls);
+});
+
+test('single-leaf rule: parent nodes rejected (NOT_LEAF); hierarchy must match the leaf path; nothing generated', async () => {
+  const calls = fakeNotes.calls.length;
+  const notesBefore = await db.studyNotes.countDocuments({});
+  const base = { examId: 'rrb_ntpc', language: 'en', coverage: 'complete' };
+  // Chapter and parent topic → 400 NOT_LEAF, before any AI call.
+  for (const [i, id] of ['ga.general_science', 'ga.general_science.physics'].entries()) {
+    const r = await call('POST', '/notes/generate', { ...base, nodeId: id, requestKey: `leaf-rule-000${i}` });
+    assert.deepEqual([r.status, r.body.code], [400, 'NOT_LEAF'], id);
+  }
+  // Correct hierarchy for the leaf → accepted.
+  const selection = { subjectId: 'general_awareness', chapterId: 'ga.general_science', topicId: 'ga.general_science.chemistry', subtopicId: 'ga.general_science.chemistry.chemistry_basics' };
+  const ok = await call('POST', '/notes/generate', { ...base, nodeId: selection.subtopicId, selection, requestKey: 'leaf-rule-ok-01' });
+  assert.equal(ok.status, 201);
+  assert.equal((await db.studyNotes.findOne({ _id: ok.body.id })).syllabusNodeId, selection.subtopicId, 'notes only for the selected leaf');
+  // Wrong chapter / topic / subject / subtopic ≠ nodeId → 400 SELECTION_MISMATCH.
+  for (const [field, value] of [['chapterId', 'ga.history'], ['topicId', 'ga.general_science.physics'], ['subjectId', 'general_science'], ['subtopicId', 'ga.general_science.physics.physics_basics']]) {
+    const r = await call('POST', '/notes/generate', { ...base, nodeId: selection.subtopicId, selection: { ...selection, [field]: value }, requestKey: `leaf-mismatch-${field}` });
+    assert.deepEqual([r.status, r.body.code], [400, 'SELECTION_MISMATCH'], field);
+  }
+  // Extra (unknown) selection fields are refused too.
+  const extra = await call('POST', '/notes/generate', { ...base, nodeId: selection.subtopicId, selection: { ...selection, extra: 'x' }, requestKey: 'leaf-extra-01' });
+  assert.equal(extra.status, 400);
+  assert.equal(fakeNotes.calls.length, calls + 1, 'only the valid leaf request called the AI');
+  assert.equal(await db.studyNotes.countDocuments({}), notesBefore + 1);
+});
+
+test('saved notes on parent nodes (before the single-leaf rule) stay readable', async () => {
+  const leaf = await db.studyNotes.findOne({ syllabusNodeId: NODE });
+  const legacyId = 'legacy-parent-note';
+  await db.studyNotes.insertOne({ ...leaf, _id: legacyId, syllabusNodeId: 'ga.general_science', requestKey: 'legacy-parent-key', cacheKey: null });
+  const r = await call('GET', `/notes/${legacyId}`);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.id, legacyId);
 });
 
 test('AI failures return specific codes; nothing saved or counted', async () => {
@@ -220,7 +257,8 @@ test('topic summary: generated once per exam × topic × language, then served f
 test('a retry while the first request is still generating joins it: one AI call, one note, one quota entry', async () => {
   let release;
   const gate = new Promise((r) => (release = r));
-  const slow = fakeNotes.generate.bind(fakeNotes);
+  const original = fakeNotes.generate;
+  const slow = original.bind(fakeNotes);
   fakeNotes.generate = async (req) => {
     await gate;
     return slow(req);
@@ -242,7 +280,7 @@ test('a retry while the first request is still generating joins it: one AI call,
     assert.equal(await db.studyNotes.countDocuments({ requestKey: 'inflight-key-0001' }), 1);
     assert.equal(await db.aiGenerationLog.countDocuments({}), quota + 1, 'counted once');
   } finally {
-    delete fakeNotes.generate;
+    fakeNotes.generate = original; // restore (delete removed the method for later tests)
   }
 });
 
@@ -303,4 +341,28 @@ test('notes v4 prompt: textbook rules, Markdown subset, depth by exam, CS/IT gui
   assert.ok(sys.includes(NOTES_TEXT_FORMAT));
   assert.ok(!sys.includes('no markdown symbols'), 'the old plain-text rule is gone');
   assert.ok(NOTES_TEXT_FORMAT.includes('No emojis, no HTML, no LaTeX'));
+});
+
+test('single-leaf rule across subjects: parents rejected, the first leaf of each chapter accepted', async () => {
+  const subjects = [
+    ['rrb_group_d', 'physics'], ['rrb_group_d', 'chemistry'], ['rrb_group_d', 'biology'],
+    ['ibps_so_it', 'computer_networks'], ['ibps_so_it', 'operating_systems'], ['ibps_so_it', 'dbms'],
+    ['ibps_so_it', 'data_structures'], ['ibps_so_it', 'algorithms'], ['ssc_cgl', 'statistics'],
+  ];
+  let n = 0;
+  for (const [examId, subjectId] of subjects) {
+    const tree = syllabusFor(examId, subjectId);
+    const chapter = tree.chapters(examId)[0];
+    const topic = tree.childIds(examId, chapter.nodeId)[0];
+    for (const parent of [chapter.nodeId, topic]) {
+      const r = await call('POST', '/notes/generate', { examId, nodeId: parent, coverage: 'complete', requestKey: `across-parent-${n++}` });
+      assert.deepEqual([r.status, r.body.code], [400, 'NOT_LEAF'], `${subjectId}: ${parent}`);
+    }
+    const leaf = tree.leafIds(examId, chapter.nodeId)[0];
+    const path = tree.pathOf(leaf).map((p) => p.nodeId);
+    const selection = { subjectId, chapterId: path[0], topicId: path[1] ?? null, subtopicId: leaf };
+    const ok = await call('POST', '/notes/generate', { examId, nodeId: leaf, selection, coverage: 'complete', requestKey: `across-leaf-${n++}` });
+    assert.equal(ok.status, 201, `${subjectId}: ${leaf}`);
+    assert.equal((await db.studyNotes.findOne({ _id: ok.body.id })).syllabusNodeId, leaf);
+  }
 });

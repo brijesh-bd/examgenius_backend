@@ -16,8 +16,8 @@ import { SectionCache } from '../src/services/sectionCache.js';
 import { SectionJobs } from '../src/services/sectionJobs.js';
 import { NotesQuota } from '../src/services/notesQuota.js';
 import { SampleQuestionGenerator, GenerationError } from '../src/services/questionGenerator.js';
-import { getSyllabus, listCategories } from '../src/services/examService.js';
-import { RevisionStore, buildRevisionPrompt, checkRevision, subjectKind, KIND_GUIDE, SUBJECT_KINDS } from '../src/services/quickRevision.js';
+import { getSyllabus, learningItems, listCategories } from '../src/services/examService.js';
+import { RevisionStore, REVISION_VERSION, buildRevisionPrompt, checkRevision, equationBalance, unexplainedSymbols, subjectKind, KIND_GUIDE, SUBJECT_KINDS } from '../src/services/quickRevision.js';
 
 const MONGO_URI = process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017';
 const DB = 'examgenius_test_revision';
@@ -31,13 +31,13 @@ const config = {
 };
 
 const pts = (n, p = 'Point') => Array.from({ length: n }, (_, i) => `${p} number ${i + 1} about this chapter.`);
-const hiPts = (n) => Array.from({ length: n }, (_, i) => `यह अध्याय का महत्वपूर्ण बिंदु संख्या ${i + 1} है।`);
+const hiPts = (n, p = 'बिंदु') => Array.from({ length: n }, (_, i) => `यह अध्याय का महत्वपूर्ण ${p} संख्या ${i + 1} है।`);
 const formula = (i) => ({
   group: 'Basics',
   name: `Formula ${i}`,
   formula: `P${i} = (V/T) × 100`,
   meaning: 'Share of the total expressed per hundred.',
-  symbols: [{ symbol: 'V', meaning: 'value' }, { symbol: 'T', meaning: 'total' }],
+  symbols: [{ symbol: `P${i}`, meaning: 'percentage' }, { symbol: 'V', meaning: 'value' }, { symbol: 'T', meaning: 'total' }],
   conditions: 'T ≠ 0',
   example: { problem: '400 out of 500?', steps: ['400/500 = 0.8', '0.8 × 100 = 80'], answer: '80%' },
   shortcut: '',
@@ -53,7 +53,7 @@ function goodContent(kind, language = 'en') {
     formulas: kind === 'mathematics' ? [formula(1), formula(2), formula(3)] : [],
     reactions: [],
     examples: [{ title: 'E', problem: 'P', steps: ['s1'], answer: 'A' }, { title: 'E2', problem: 'P2', steps: ['s1'], answer: 'B' }],
-    facts: P(10, 'Fact'),
+    facts: language === 'hi' ? hiPts(10, 'तथ्य') : pts(10, 'Fact'),
     timeline: [],
     vocabulary: [],
     tables: [{ title: 'T', headers: ['A', 'B'], rows: [['1', '2']] }],
@@ -88,7 +88,7 @@ const quant = cgl.find((s) => s.id === 'quant');
 const chapter = quant.topics[0];
 
 async function call(method, path, body, token) {
-  const res = await fetch(base + path, {
+  const res = await fetch((path.startsWith('http') ? '' : base) + path, {
     method,
     headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -107,6 +107,12 @@ before(async () => {
   await fresh.db.dropDatabase();
   await fresh.client.close();
   db = await connectDb({ uri: MONGO_URI, db: DB });
+  server = await startServer();
+  base = `http://127.0.0.1:${server.address().port}/api/v1`;
+});
+
+/** One API instance on the shared test DB (a 2nd call = a 2nd backend instance with its own memory). */
+async function startServer() {
   const app = createApp({
     config,
     users: new UserStore(db.users),
@@ -125,11 +131,12 @@ before(async () => {
     questionReports: db.questionReports,
     revisionStore: new RevisionStore(db),
     revisionGenerator: ai,
+    revisionLease: { leasePollMs: 40 },
   });
-  server = app.listen(0);
-  await new Promise((r) => server.once('listening', r));
-  base = `http://127.0.0.1:${server.address().port}/api/v1`;
-});
+  const s = app.listen(0);
+  await new Promise((r) => s.once('listening', r));
+  return s;
+}
 
 after(async () => {
   server?.close();
@@ -158,12 +165,19 @@ test('validation: maths needs complete formulas; incomplete parts dropped; wrong
   const req = { kind: 'mathematics', language: 'en' };
   const ok = checkRevision(goodContent('mathematics'), req);
   assert.equal(ok.content.formulas.length, 3);
-  assert.equal(ok.content.formulas[0].symbols.length, 2);
+  assert.equal(ok.content.formulas[0].symbols.length, 3);
 
-  // A formula without a solved example is dropped; then too few formulas → refused.
+  // A formula without a solved example is dropped (the rest are kept — no fixed minimum count)…
   const noExample = goodContent('mathematics');
   noExample.formulas[2] = { ...noExample.formulas[2], example: { problem: '', steps: [], answer: '' } };
-  assert.throws(() => checkRevision(noExample, req), (e) => e instanceof GenerationError && e.problems.includes('formulas'));
+  const kept = checkRevision(noExample, req);
+  assert.equal(kept.content.formulas.length, 2);
+  assert.ok(kept.quality.dropped.some((d) => d.startsWith('formula:Formula 3:incomplete')));
+  // …but a maths copy with neither formulas nor solved examples is refused.
+  const none = goodContent('mathematics');
+  none.formulas = none.formulas.map((f) => ({ ...f, example: { problem: '', steps: [], answer: '' } }));
+  none.examples = [];
+  assert.throws(() => checkRevision(none, req), (e) => e instanceof GenerationError && e.problems.includes('formulas'));
 
   // Hindi requested, English written → refused.
   assert.throws(() => checkRevision(goodContent('general_awareness', 'en'), { kind: 'general_awareness', language: 'hi' }), (e) => e.problems.includes('language'));
@@ -288,4 +302,285 @@ test('failed / incomplete AI output is never published; admin reject → regener
 
   // Unknown chapter for the exam.
   assert.equal((await call('POST', '/revision/generate', { examId: 'ssc_cgl', itemId: 'nope.x', language: 'en' }, token)).status, 400);
+});
+
+// ── v2 validation: subject kinds, formulas, equations, quiz, language, claims ──
+
+const en = (k) => ({ kind: k, language: 'en' });
+const refused = (fn, problem) => assert.throws(fn, (e) => e instanceof GenerationError && e.code === 'AI_INCOMPLETE' && (!problem || e.problems.includes(problem)));
+
+test('every subject kind: valid English and Hindi output passes; empty kind-core is refused', () => {
+  for (const kind of SUBJECT_KINDS) {
+    for (const language of ['en', 'hi']) {
+      const out = checkRevision(goodContent(kind, language), { kind, language });
+      assert.equal(out.quality.passed, true, `${kind}/${language}`);
+      assert.equal(out.quality.revisionVersion, REVISION_VERSION);
+      assert.equal(out.quality.factCheck, 'structural-only');
+    }
+    // Overview + points only (nothing of the subject's core) is not a revision.
+    const bare = { overview: goodContent(kind).overview, examPoints: pts(3), lastMinute: pts(4, 'Recap') };
+    refused(() => checkRevision(bare, en(kind)));
+  }
+});
+
+test('small chapter: no fixed minimums that force filler (1 formula, no quiz, empty optional fields)', () => {
+  const small = {
+    overview: 'This short unit covers a single rule for successive percentage change used in exams.',
+    formulas: [{
+      name: 'Successive change', formula: 'R = a + b + (ab/100)', meaning: 'Net % change after two changes.',
+      symbols: [{ symbol: 'R', meaning: 'net change %' }, { symbol: 'a, b', meaning: 'the two changes %' }],
+      conditions: '', example: { problem: '+10% then +20%?', steps: ['10 + 20 + 200/100', '= 32'], answer: '32%' }, shortcut: '',
+    }],
+    examPoints: ['Use the sign of each change.', 'A decrease is a negative value.'],
+    lastMinute: ['R = a + b + ab/100', 'Decrease → negative sign', 'Works for price × quantity too'],
+    quiz: [], tables: [], facts: [],
+  };
+  const out = checkRevision(small, en('mathematics'));
+  assert.equal(out.content.formulas.length, 1);
+  assert.deepEqual(out.content.quiz, []);
+  assert.equal(out.content.diagram, null);
+});
+
+test('formulas: relation, brackets, every symbol explained, answer reached in steps; LaTeX repaired; units kept', () => {
+  assert.deepEqual(unexplainedSymbols('v = u + at', [{ symbol: 'v' }, { symbol: 'u' }, { symbol: 'a' }, { symbol: 't' }]), []);
+  assert.deepEqual(unexplainedSymbols('SI = (P × R × T)/100', [{ symbol: 'P' }, { symbol: 'R' }, { symbol: 'T' }]), ['SI']);
+  assert.deepEqual(unexplainedSymbols('A = P(1 + R/100)ⁿ', [{ symbol: 'A' }, { symbol: 'P' }, { symbol: 'R' }, { symbol: 'n' }]), []);
+
+  const c = goodContent('mathematics');
+  c.formulas.push(
+    { ...formula(4), name: 'No relation', formula: 'P4 × V × T' },
+    { ...formula(5), name: 'Brackets', formula: 'P5 = ((V/T) × 100' },
+    { ...formula(6), name: 'Missing symbol', formula: 'P6 = (V/T) × K' },
+    { ...formula(7), name: 'Wrong answer', example: { problem: '400 of 500?', steps: ['400/500 = 0.8', '0.8 × 100 = 80'], answer: '75%' } },
+    { ...formula(8), name: 'Latex', formula: 'P8 = \\frac{V}{T} \\times 100' },
+  );
+  const out = checkRevision(c, en('mathematics'));
+  const names = out.content.formulas.map((f) => f.name);
+  assert.deepEqual(names, ['Formula 1', 'Formula 2', 'Formula 3', 'Latex']);
+  assert.equal(out.content.formulas[3].formula, 'P8 = (V)/(T) × 100');
+  for (const reason of ['no-relation', 'brackets', 'symbols(K)', 'answer-not-in-steps']) assert.ok(out.quality.dropped.some((d) => d.includes(reason)), reason);
+
+  // Mostly broken formulas → the copy is not trusted.
+  const broken = goodContent('mathematics');
+  broken.formulas = [formula(1), { ...formula(2), formula: 'nothing' }, { ...formula(3), formula: 'P3 = X' }];
+  refused(() => checkRevision(broken, en('mathematics')), 'formulas');
+
+  // Physics: symbol units preserved.
+  const ph = goodContent('physics');
+  ph.formulas = [{
+    name: 'First equation of motion', formula: 'v = u + at', meaning: 'Final velocity under uniform acceleration.',
+    symbols: [{ symbol: 'v', meaning: 'final velocity', unit: 'm/s' }, { symbol: 'u', meaning: 'initial velocity', unit: 'm/s' }, { symbol: 'a', meaning: 'acceleration', unit: 'm/s²' }, { symbol: 't', meaning: 'time', unit: 's' }],
+    conditions: 'Uniform acceleration only.', example: { problem: 'u = 2 m/s, a = 3 m/s², t = 4 s', steps: ['v = 2 + 3 × 4', 'v = 14 m/s'], answer: '14 m/s' }, shortcut: '',
+  }];
+  const p = checkRevision(ph, en('physics'));
+  assert.equal(p.content.formulas[0].symbols[2].unit, 'm/s²');
+});
+
+test('chemistry: equations need an arrow and balanced atoms (parseable ones); conditions allowed', () => {
+  assert.equal(equationBalance('2H₂ + O₂ → 2H₂O'), 'balanced');
+  assert.equal(equationBalance('H₂ + O₂ → H₂O'), 'unbalanced');
+  assert.equal(equationBalance('Ca(OH)₂ + CO₂ → CaCO₃ + H₂O'), 'balanced');
+  assert.equal(equationBalance('CaCO₃ →(heat) CaO + CO₂'), 'balanced');
+  assert.equal(equationBalance('N₂ + 3H₂ ⇌ 2NH₃'), 'balanced');
+  assert.equal(equationBalance('Zinc reacts with acid'), 'invalid');
+  assert.equal(equationBalance('Glucose + O₂ → energy'), 'unchecked');
+
+  const c = goodContent('chemistry');
+  c.reactions = [
+    { equation: '2H₂ + O₂ → 2H₂O', note: 'Combustion' },
+    { equation: 'Fe + O₂ → Fe₂O₃', note: 'Rusting (unbalanced)' },
+    { equation: 'Zn + 2HCl → ZnCl₂ + H₂', note: '' },
+    { equation: 'Zn + 2HCl → ZnCl₂ + H₂', note: 'duplicate' },
+  ];
+  const out = checkRevision(c, en('chemistry'));
+  assert.deepEqual(out.content.reactions.map((r) => r.equation), ['2H₂ + O₂ → 2H₂O', 'Zn + 2HCl → ZnCl₂ + H₂']);
+  assert.ok(out.quality.dropped.some((d) => d.includes('unbalanced')));
+
+  const bad = goodContent('chemistry');
+  bad.reactions = [{ equation: 'H₂ + O₂ → H₂O', note: '' }, { equation: 'Na + Cl₂ → NaCl', note: '' }, { equation: '2H₂ + O₂ → 2H₂O', note: '' }];
+  refused(() => checkRevision(bad, en('chemistry')), 'reactions');
+});
+
+test('quiz structure, duplicates across sections, placeholder entries', () => {
+  const c = goodContent('general');
+  c.quiz = [
+    { question: 'Index as text?', options: ['A. one', 'B. two', 'C. three', 'D. four'], correctIndex: '2', explanation: 'three' },
+    { question: 'Out of range?', options: ['a', 'b', 'c', 'd'], correctIndex: 4, explanation: '' },
+    { question: 'Three options?', options: ['a', 'b', 'c'], correctIndex: 0, explanation: '' },
+    { question: 'Same options?', options: ['x', 'X', 'y', 'z'], correctIndex: 0, explanation: '' },
+    { question: 'Index as text?', options: ['p', 'q', 'r', 's'], correctIndex: 1, explanation: 'dup' },
+  ];
+  c.examPoints = [...c.examPoints, c.facts[0], 'N/A', '-', 'लागू नहीं'];
+  c.mistakes = [c.facts[1].toUpperCase()];
+  c.definitions.push({ term: 'Empty', definition: 'None' });
+  const out = checkRevision(c, en('general'));
+  assert.equal(out.content.quiz.length, 1);
+  assert.deepEqual(out.content.quiz[0].options, ['one', 'two', 'three', 'four']);
+  assert.equal(out.content.quiz[0].correctIndex, 2);
+  assert.equal(out.content.examPoints.length, 4, 'fact repeated as exam point + placeholders removed');
+  assert.deepEqual(out.content.mistakes, [], 'same point in another section (case-insensitive) removed');
+  assert.ok(!out.content.definitions.some((d) => d.term === 'Empty'));
+});
+
+test('language consistency over the whole response, not only the overview', () => {
+  const hi = goodContent('biology', 'hi');
+  hi.facts = [...hiPts(3), ...pts(7, 'English fact sentence that should have been Hindi')];
+  refused(() => checkRevision(hi, { kind: 'biology', language: 'hi' }), 'language');
+
+  const enMixed = goodContent('computer');
+  enMixed.facts = [...pts(4), ...hiPts(6)];
+  refused(() => checkRevision(enMixed, en('computer')), 'language');
+
+  // A Hindi copy may keep English technical abbreviations; English-subject examples stay in the tested language.
+  const hiOk = goodContent('computer', 'hi');
+  hiOk.facts.push('TCP (Transmission Control Protocol) एक विश्वसनीय प्रोटोकॉल है जो डेटा सही क्रम में पहुँचाता है।');
+  assert.ok(checkRevision(hiOk, { kind: 'computer', language: 'hi' }).content.facts.some((f) => f.startsWith('TCP')));
+  const eng = goodContent('english', 'hi');
+  eng.concepts[0] = { heading: 'Subject-verb agreement', body: 'एकवचन कर्ता के साथ एकवचन क्रिया आती है।', correct: 'He goes to school.', incorrect: 'He go to school.' };
+  const e = checkRevision(eng, { kind: 'english', language: 'hi' });
+  assert.equal(e.content.concepts[0].incorrect, 'He go to school.');
+});
+
+test('unverifiable previous-year claims and undated time-sensitive claims are removed', () => {
+  const ga = goodContent('general_awareness');
+  ga.facts = [
+    ...ga.facts,
+    'The current RBI Governor heads the Monetary Policy Committee.',
+    'Recently the repo rate was changed.',
+    'Repo rate was 6.5% as of February 2024.',
+    'This question was asked in SSC CGL 2022 exam.',
+    'Previous year papers often test Article 21.',
+  ];
+  ga.examPoints = [...ga.examPoints, 'यह प्रश्न पिछले वर्ष पूछा गया था।'];
+  const out = checkRevision(ga, en('general_awareness'));
+  assert.ok(out.content.facts.includes('Repo rate was 6.5% as of February 2024.'), 'dated fact kept');
+  for (const gone of ['current RBI Governor', 'Recently', 'asked in', 'Previous year']) assert.ok(!out.content.facts.some((f) => f.includes(gone)), gone);
+  assert.ok(!out.content.examPoints.some((f) => f.includes('पूछा')));
+  assert.ok(out.quality.dropped.includes('facts:undated-time-sensitive'));
+  assert.ok(out.quality.dropped.includes('facts:unverifiable-claim'));
+
+  // With a reference date the time-sensitive item stays; asOf without a year is ignored.
+  ga.asOf = 'March 2025';
+  assert.equal(checkRevision(ga, en('general_awareness')).content.asOf, 'March 2025');
+  assert.ok(checkRevision(ga, en('general_awareness')).content.facts.some((f) => f.startsWith('Recently')));
+  ga.asOf = 'recently';
+  assert.equal(checkRevision(ga, en('general_awareness')).content.asOf, '');
+
+  // Physics "current" is not a time word.
+  const ph = goodContent('physics');
+  ph.facts.push('Electric current is measured in amperes.');
+  assert.ok(checkRevision(ph, en('physics')).content.facts.includes('Electric current is measured in amperes.'));
+});
+
+// ── Cache versioning, old copies, multi-instance generation ────────────────
+
+test('older-version copies stay readable (outdated), searchable and in the tree; regenerated only on request', async () => {
+  const { token } = await register('9100000010');
+  const t = quant.topics[2];
+  const sv = (await db.revisionContent.findOne({}))?.syllabusVersion;
+  assert.ok(sv !== undefined, 'a copy from earlier tests gives the syllabus version');
+  // A v1 document as stored by the first release (no revisionVersion field, v1 content shape).
+  await db.revisionContent.insertOne({
+    _id: 'legacy-v1', key: `${t.id}:en:s${sv}:v1`, itemId: t.id, topicId: t.id, subjectId: 'quant', chapter: t.name, kind: 'mathematics', language: 'en',
+    syllabusVersion: sv, examIds: ['ssc_cgl'], version: 1, status: 'published', createdAt: new Date(Date.now() - 86_400_000), updatedAt: new Date(Date.now() - 86_400_000),
+    content: { overview: 'Legacy overview of the chapter for compatibility.', concepts: [{ heading: 'Old rule', body: 'Zebracrossing legacy text' }], formulas: [], lastMinute: pts(5), examPoints: pts(3), quiz: [], diagram: null },
+    quality: { passed: true },
+  });
+
+  const path = `/revision/content?examId=ssc_cgl&itemId=${t.id}&language=en`;
+  const before = ai.calls;
+  const old = await call('GET', path, undefined, token);
+  assert.equal(old.status, 200);
+  assert.equal(old.body.outdated, true);
+  assert.equal(old.body.id, 'legacy-v1');
+  assert.equal(old.body.content.concepts[0].heading, 'Old rule');
+  assert.equal(ai.calls, before, 'reading never calls the AI');
+  const tree = await call('GET', '/revision/tree?examId=ssc_cgl&language=en', undefined, token);
+  assert.equal(tree.body.subjects.find((s) => s.id === 'quant').chapters.find((c) => c.id === t.id).available, true);
+  const found = await call('GET', '/revision/search?examId=ssc_cgl&language=en&q=Zebracrossing', undefined, token);
+  assert.ok(found.body.results.some((r) => r.itemId === t.id && r.snippet));
+
+  // The student asks for the new format → a new current-version copy; the old one is kept.
+  const fresh = await call('POST', '/revision/generate', { examId: 'ssc_cgl', itemId: t.id, language: 'en' }, token);
+  assert.equal(fresh.status, 201);
+  assert.equal(fresh.body.outdated, false);
+  assert.equal(ai.calls, before + 1);
+  assert.equal(await db.revisionContent.countDocuments({ itemId: t.id, language: 'en' }), 2);
+  assert.ok(await db.revisionContent.findOne({ _id: 'legacy-v1', status: 'published' }), 'old copy untouched');
+  const saved = await db.revisionContent.findOne({ _id: fresh.body.id });
+  assert.equal(saved.revisionVersion, REVISION_VERSION);
+  assert.equal(saved.key, RevisionStore.key({ itemId: t.id, language: 'en', syllabusVersion: sv }));
+  const now = await call('GET', path, undefined, token);
+  assert.deepEqual([now.body.id, now.body.outdated], [fresh.body.id, false]);
+  // Cache hit for the next request: no AI.
+  const hit = await call('POST', '/revision/generate', { examId: 'ssc_cgl', itemId: t.id, language: 'en' }, token);
+  assert.deepEqual([hit.status, hit.body.source, ai.calls], [200, 'cache', before + 1]);
+  // One Library entry per chapter × language for this student.
+  assert.equal(await db.revisionProgress.countDocuments({ itemId: t.id }), 1);
+});
+
+test('two backend instances: one AI call per chapter copy (shared lease); failure releases the lease', async () => {
+  const second = await startServer();
+  const base2 = `http://127.0.0.1:${second.address().port}/api/v1`;
+  try {
+    const a = await register('9100000011');
+    const b = await register('9100000012');
+    const t = quant.topics[3];
+    const before = ai.calls;
+    ai.delayMs = 250;
+    const [ra, rb] = await Promise.all([
+      call('POST', '/revision/generate', { examId: 'ssc_cgl', itemId: t.id, language: 'en' }, a.token),
+      call('POST', `${base2}/revision/generate`, { examId: 'ssc_cgl', itemId: t.id, language: 'en' }, b.token),
+    ]);
+    ai.delayMs = 0;
+    assert.equal(ai.calls, before + 1, 'one AI call across both instances');
+    assert.equal(ra.body.id, rb.body.id);
+    assert.equal(await db.revisionContent.countDocuments({ itemId: t.id }), 1);
+    assert.equal(await db.aiGenerationLog.countDocuments({ feature: 'revision', topicId: t.id }), 1, 'quota counted once');
+    const doc = await db.revisionContent.findOne({ itemId: t.id });
+    assert.equal((await db.sectionJobs.findOne({ _id: `revision:${doc.key}` })).state, 'done');
+    for (const s of [a, b]) assert.equal((await call('GET', '/revision/library?category=ssc', undefined, s.token)).body.total, 1, 'auto-saved to each Library');
+
+    // A failed generation releases the lease: an immediate retry on the other instance generates.
+    const u = quant.topics[4];
+    ai.fail = true;
+    const bad = await call('POST', '/revision/generate', { examId: 'ssc_cgl', itemId: u.id, language: 'en' }, a.token);
+    ai.fail = false;
+    assert.ok(bad.status >= 400);
+    assert.equal(await db.aiGenerationLog.countDocuments({ feature: 'revision', topicId: u.id }), 0, 'failed attempt not counted');
+    const retry = await call('POST', `${base2}/revision/generate`, { examId: 'ssc_cgl', itemId: u.id, language: 'en' }, b.token);
+    assert.equal(retry.status, 201);
+  } finally {
+    second.close();
+  }
+});
+
+test('single-leaf rule: a chapter split into units is a parent (NOT_LEAF, no AI call); its units and old chapter copies still work', async () => {
+  const { token } = await register('9100000013');
+  // Any SSC CGL chapter that has learning units.
+  let parent = null;
+  for (const s of getSyllabus('ssc_cgl').subjects) {
+    const units = (learningItems('ssc_cgl', s.id)?.items ?? []).filter((u) => u.unitName);
+    if (units.length) {
+      parent = { topicId: units[0].topicId, unitId: units[0].id };
+      break;
+    }
+  }
+  assert.ok(parent, 'a chapter with units exists');
+  const before = ai.calls;
+  const r = await call('POST', '/revision/generate', { examId: 'ssc_cgl', itemId: parent.topicId, language: 'en' }, token);
+  assert.deepEqual([r.status, r.body.code], [400, 'NOT_LEAF']);
+  assert.equal(ai.calls, before, 'refused before any AI call');
+  // The unit (a leaf) is generated normally.
+  const unit = await call('POST', '/revision/generate', { examId: 'ssc_cgl', itemId: parent.unitId, language: 'en' }, token);
+  assert.equal(unit.status, 201);
+  // A chapter-level copy saved before the rule stays readable.
+  const sv = (await db.revisionContent.findOne({}))?.syllabusVersion;
+  await db.revisionContent.insertOne({
+    _id: 'legacy-chapter-copy', key: RevisionStore.key({ itemId: parent.topicId, language: 'en', syllabusVersion: sv }), itemId: parent.topicId,
+    topicId: parent.topicId, subjectId: 'x', chapter: 'Old chapter copy', kind: 'general', language: 'en', syllabusVersion: sv, examIds: ['ssc_cgl'],
+    version: 1, status: 'published', createdAt: new Date(), updatedAt: new Date(), content: { overview: 'Old chapter-level revision content.', lastMinute: [], examPoints: [] },
+  });
+  const old = await call('GET', `/revision/content?examId=ssc_cgl&itemId=${parent.topicId}&language=en`, undefined, token);
+  assert.deepEqual([old.status, old.body.id], [200, 'legacy-chapter-copy']);
 });

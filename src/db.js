@@ -81,6 +81,8 @@ export async function connectDb({ uri, db: dbName }) {
     collections.revisionContent.createIndex({ key: 1, version: -1 }, { unique: true }),
     collections.revisionContent.createIndex({ key: 1, status: 1, version: -1 }),
     collections.revisionContent.createIndex({ status: 1, createdAt: -1 }),
+    // Readable copy of any revision version (old copies stay served after a REVISION_VERSION bump).
+    collections.revisionContent.createIndex({ itemId: 1, language: 1, syllabusVersion: 1, status: 1, createdAt: -1 }),
     collections.revisionProgress.createIndex({ userId: 1, examId: 1, itemId: 1, language: 1 }, { unique: true }),
     collections.revisionProgress.createIndex({ userId: 1, category: 1, viewedAt: -1 }),
     collections.revisionProgress.createIndex({ userId: 1, viewedAt: -1 }),

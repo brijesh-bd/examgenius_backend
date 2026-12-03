@@ -35,7 +35,12 @@ test('Professional Knowledge only for the IT officer exams; complete GATE CS sec
   }
   const pk = syllabusFor('ibps_so_it', 'professional_it');
   const chapters = pk.chapters('ibps_so_it').map((c) => c.slug);
-  assert.deepEqual(chapters, [...GATE_CHAPTERS, ...BANKING_IT_CHAPTERS]);
+  // Computer Networks moved to its own subject (cn): hidden from SO IT navigation, still applicable by id.
+  // Moved to dedicated subjects (hidden from SO IT navigation, still applicable by id).
+  const moved = ['computer_networks', 'operating_systems', 'dbms', 'algorithms'];
+  assert.deepEqual(chapters, [...GATE_CHAPTERS, ...BANKING_IT_CHAPTERS].filter((c) => !moved.includes(c)));
+  assert.equal(pk.supersededBy('ibps_so_it', 'pk.computer_networks'), 'cn');
+  assert.deepEqual(pk.childIds('ibps_so_it', 'pk').map((id) => pk.getNode(id).slug), [...GATE_CHAPTERS, ...BANKING_IT_CHAPTERS]);
   assert.equal(GATE_CHAPTERS.length, 10);
   // Spot-check GATE topic lines are present down to micro-concepts.
   for (const id of ['pk.compiler_design.optimisation.liveness', 'pk.computer_networks.network_layer.arp_dhcp_icmp',
