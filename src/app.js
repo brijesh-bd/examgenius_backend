@@ -24,6 +24,7 @@ import { TopicSummaryStore } from './services/topicSummary.js';
 import { registerNotesStream } from './services/notesStream.js';
 import { registerMockRoutes } from './services/mockTests.js';
 import { registerRevisionRoutes } from './services/revisionRoutes.js';
+import { registerCurrentAffairsRoutes } from './services/currentAffairs.js';
 import { buildExamTree, walkTree } from './services/syllabusTree.js';
 import { findManifest, manifestReport } from './data/manifests/index.js';
 import { MODE_GUIDE, blocksFor, templateFor } from './data/contentTemplates.js';
@@ -97,6 +98,9 @@ export function createApp({
   revisionGenerator = null,
   // Tests only: { leasePollMs, leaseWaitMs } for the Quick Revision generation lease.
   revisionLease = null,
+  // Current Affairs (services/currentAffairs.js); caNow = test clock.
+  currentAffairs = null,
+  caNow = undefined,
   logRequests = false,
 }) {
   const app = express();
@@ -1432,6 +1436,7 @@ export function createApp({
     // sectionJobs = cross-instance generation lease (one AI call per chapter copy even with several servers).
     registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, store: revisionStore, generator: revisionGenerator, notesQuota, categoryIds, jobs: sectionJobs ?? null, ...(revisionLease ?? {}) });
   }
+  if (currentAffairs) registerCurrentAffairsRoutes(api, { requireAuth, httpError, isAdmin, store: currentAffairs, ...(caNow ? { now: caNow } : {}) });
   const draftsFor = (req) =>
     isAdmin(req.user) && (req.query?.preview === '1' || Boolean(config.notes?.showDraftOutlines));
 

@@ -47,6 +47,8 @@ export async function connectDb({ uri, db: dbName }) {
     // Quick Revision: shared validated copies + per-student progress / Library entries.
     revisionContent: db.collection('revision_content'),
     revisionProgress: db.collection('revision_progress'),
+    // Current Affairs: dated, source-attributed items; never deleted (archive = older months).
+    currentAffairs: db.collection('current_affairs'),
     // Question-pool capacity / difficulty distribution (services/bankPools.js), _id = scope.
     poolConfig: db.collection('pool_config'),
     // Per student × canonical question: attempts, last status, bookmark (services/learnPractice.js).
@@ -79,6 +81,9 @@ export async function connectDb({ uri, db: dbName }) {
     collections.questionBank.createIndex({ status: 1, duplicateOf: 1, topicId: 1, language: 1, difficulty: 1 }),
     collections.questionReports.createIndex({ bankId: 1, userId: 1 }, { unique: true }),
     collections.revisionContent.createIndex({ key: 1, version: -1 }, { unique: true }),
+    collections.currentAffairs.createIndex({ status: 1, monthKey: -1, week: 1, category: 1, publishedOn: -1 }),
+    collections.currentAffairs.createIndex({ urlKeys: 1 }),
+    collections.currentAffairs.createIndex({ titleKey: 1 }),
     collections.revisionContent.createIndex({ key: 1, status: 1, version: -1 }),
     collections.revisionContent.createIndex({ status: 1, createdAt: -1 }),
     // Readable copy of any revision version (old copies stay served after a REVISION_VERSION bump).

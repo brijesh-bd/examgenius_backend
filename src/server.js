@@ -1,3 +1,4 @@
+import { CurrentAffairsStore } from './services/currentAffairs.js';
 import { aiMode, config } from './config.js';
 import { createApp } from './app.js';
 import { connectDb } from './db.js';
@@ -59,6 +60,7 @@ const app = createApp({
   pools: new BankPools({ poolConfig: db.poolConfig, bank: db.questionBank }),
   questionHistory: new QuestionHistory(db.userQuestionHistory),
   revisionStore: new RevisionStore(db),
+  currentAffairs: new CurrentAffairsStore(db),
   revisionGenerator: createRevisionGenerator(config.ai),
   logRequests: true,
 });
