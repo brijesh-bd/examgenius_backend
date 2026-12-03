@@ -25,6 +25,7 @@ import { registerNotesStream } from './services/notesStream.js';
 import { registerMockRoutes } from './services/mockTests.js';
 import { registerRevisionRoutes } from './services/revisionRoutes.js';
 import { registerCurrentAffairsRoutes } from './services/currentAffairs.js';
+import { registerSyllabusAuditRoutes } from './services/syllabusAudit.js';
 import { buildExamTree, walkTree } from './services/syllabusTree.js';
 import { findManifest, manifestReport } from './data/manifests/index.js';
 import { MODE_GUIDE, blocksFor, templateFor } from './data/contentTemplates.js';
@@ -186,7 +187,8 @@ export function createApp({
     next();
   };
 
-  api.get('/auth/me', requireAuth, (req, res) => res.json({ user: toPublicUser(req.user) }));
+  // isAdmin also covers config.adminUserIds (the app shows admin tools from it).
+  api.get('/auth/me', requireAuth, (req, res) => res.json({ user: { ...toPublicUser(req.user), isAdmin: isAdmin(req.user) } }));
 
   api.patch('/auth/me', requireAuth, async (req, res) => {
     const body = z
@@ -1436,6 +1438,8 @@ export function createApp({
     // sectionJobs = cross-instance generation lease (one AI call per chapter copy even with several servers).
     registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, store: revisionStore, generator: revisionGenerator, notesQuota, categoryIds, jobs: sectionJobs ?? null, ...(revisionLease ?? {}) });
   }
+  // Admin Syllabus Audit (read-only; never part of the student syllabus).
+  registerSyllabusAuditRoutes(api, { requireAuth, httpError, isAdmin });
   if (currentAffairs) registerCurrentAffairsRoutes(api, { requireAuth, httpError, isAdmin, store: currentAffairs, ...(caNow ? { now: caNow } : {}) });
   const draftsFor = (req) =>
     isAdmin(req.user) && (req.query?.preview === '1' || Boolean(config.notes?.showDraftOutlines));
