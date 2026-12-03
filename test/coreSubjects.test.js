@@ -68,3 +68,22 @@ test('IT: every spec subject exists; professional IT keeps its old ids; CN uncha
   assert.equal(pk.status('ibps_so_it', 'pk.cloud_computing.cloud_security'), 'supplementary');
   assert.equal(pk.status('ibps_rrb_so_it', 'pk.cloud_computing.cloud_security'), 'draft');
 });
+
+test('SSC JE: the 124 official topics are kept, each has supplementary subtopics, SSC JE only', () => {
+  let topics = 0;
+  for (const id of ['ssc_je_civil', 'ssc_je_electrical', 'ssc_je_mechanical']) {
+    const s = lib(id);
+    assert.deepEqual(s.examIds(), ['ssc_je'], `${id} is mapped to SSC JE only`);
+    for (const n of s.nodes.values()) {
+      if (n.nodeType === 'topic') {
+        topics++;
+        assert.ok(!n.added, `${n.nodeId} is an original heading`);
+        assert.equal(s.status('ssc_je', n.nodeId), 'official', n.nodeId);
+        assert.ok(s.children.get(n.nodeId).length >= 2, `${n.nodeId} has subtopics`);
+      }
+      if (n.nodeType === 'subtopic') assert.equal(s.status('ssc_je', n.nodeId), 'supplementary', n.nodeId);
+    }
+  }
+  assert.equal(topics, 124);
+  assert.ok(!SYLLABI.some((s) => s.subjectId.startsWith('je_') && s.hasExam('rrb_je')), 'never mapped to RRB JE');
+});

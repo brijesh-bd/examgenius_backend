@@ -10,6 +10,7 @@ import { SM_LOGICAL, SM_MENTAL, SM_SCIENCE_MATH } from './stationMaster.js';
 import { ENGLISH } from './english.js';
 import { SSC_COMPUTER, SSC_FINANCE_ECONOMICS, SSC_QUANT, SSC_REASONING, SSC_STATISTICS } from './sscLibraries.js';
 import { JE_CIVIL, JE_ELECTRICAL, JE_MECHANICAL } from './sscJe.js';
+import { JE_CIVIL_ADDITIONS, JE_ELECTRICAL_ADDITIONS, JE_MECHANICAL_ADDITIONS } from './sscJeAdditions.js';
 import { SSC_EXAM_SYLLABUS, SSC_SCHEMES, SSC_SOURCES } from './sscExams.js';
 import { BANK_AWARENESS, BANK_COMPUTER, BANK_ENGLISH_CHAPTERS, BANK_HINDI, BANK_QUANT, BANK_REASONING } from './bankLibraries.js';
 import { PROFESSIONAL_IT } from './professionalIt.js';
@@ -157,9 +158,10 @@ export const SYLLABI = [
   // Official chapter headings + added (supplementary) topics/subtopics, 2026-12-02.
   make('ssc_statistics', 'st', 'statistics', SSC_STATISTICS, [SSC], STATISTICS_ADDITIONS),
   make('ssc_finance_economics', 'fe', 'finance_economics', SSC_FINANCE_ECONOMICS, [SSC]),
-  make('ssc_je_civil', 'jc', 'je_civil', JE_CIVIL, [SSC]),
-  make('ssc_je_electrical', 'jl', 'je_electrical', JE_ELECTRICAL, [SSC]),
-  make('ssc_je_mechanical', 'jm', 'je_mechanical', JE_MECHANICAL, [SSC]),
+  // Stage 4 (2026-12-03): supplementary subtopics under the 124 official SSC JE topics (SSC JE only).
+  make('ssc_je_civil', 'jc', 'je_civil', JE_CIVIL, [SSC], JE_CIVIL_ADDITIONS),
+  make('ssc_je_electrical', 'jl', 'je_electrical', JE_ELECTRICAL, [SSC], JE_ELECTRICAL_ADDITIONS),
+  make('ssc_je_mechanical', 'jm', 'je_mechanical', JE_MECHANICAL, [SSC], JE_MECHANICAL_ADDITIONS),
   // Banking (IBPS / SBI; see bankExams.js). One library per subject, mapped per exam and stage.
   make('bank_quant', 'bq', 'quant', BANK_QUANT, [BANK]),
   make('bank_reasoning', 'br', 'reasoning', BANK_REASONING, [BANK]),

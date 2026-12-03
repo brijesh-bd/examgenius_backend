@@ -2358,6 +2358,6 @@ test("SSC: concept practice is scoped to the exam's official syllabus; notes use
   const bad = await strict("POST", "/questions/generate", { examId: "ssc_cgl", subjectId: "quant", selectedNodeIds: ["sq.geometry.lines_angles"], source: "ai", count: 5 }, t);
   assert.equal(bad.status, 400);
   // JE discipline notes; a node from another discipline is refused.
-  assert.equal((await call("POST", "/notes/generate", { examId: "ssc_je", nodeId: "jc.surveying.levelling", sections: ["explanation"] }, token)).status, 201);
-  assert.equal((await call("POST", "/notes/generate", { examId: "ssc_steno", nodeId: "jc.surveying.levelling", sections: ["explanation"] }, token)).status, 400);
+  assert.equal((await call("POST", "/notes/generate", { examId: "ssc_je", nodeId: "jc.surveying.levelling.contouring", sections: ["explanation"] }, token)).status, 201);
+  assert.equal((await call("POST", "/notes/generate", { examId: "ssc_steno", nodeId: "jc.surveying.levelling.contouring", sections: ["explanation"] }, token)).status, 400);
 });

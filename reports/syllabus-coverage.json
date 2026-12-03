@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-03T06:48:32.833Z",
+  "generatedAt": "2026-12-03T07:12:11.603Z",
   "coverage": [
     {
       "examId": "rrb_ntpc",
@@ -848,11 +848,11 @@
           "subjectId": "je_civil",
           "chapters": 13,
           "topics": 54,
-          "subtopics": 0,
+          "subtopics": 171,
           "concepts": 0,
           "status": {
             "official": 67,
-            "supplementary": 0,
+            "supplementary": 171,
             "unverified": 0,
             "draft": 0
           }
@@ -861,11 +861,11 @@
           "subjectId": "je_electrical",
           "chapters": 11,
           "topics": 29,
-          "subtopics": 0,
+          "subtopics": 103,
           "concepts": 0,
           "status": {
             "official": 40,
-            "supplementary": 0,
+            "supplementary": 103,
             "unverified": 0,
             "draft": 0
           }
@@ -874,11 +874,11 @@
           "subjectId": "je_mechanical",
           "chapters": 11,
           "topics": 41,
-          "subtopics": 0,
+          "subtopics": 147,
           "concepts": 0,
           "status": {
             "official": 52,
-            "supplementary": 0,
+            "supplementary": 147,
             "unverified": 0,
             "draft": 0
           }
