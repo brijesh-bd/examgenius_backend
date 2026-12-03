@@ -1429,7 +1429,7 @@ export function createApp({
     if (questionHistory) {
       registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol: bank.bank, practice, history: questionHistory, toPublicSession, weak: config.practice?.weak });
     }
-    registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports: questionReports, config });
+    registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports: questionReports, config, subscription });
   }
   // Quick Revision (src/services/revisionRoutes.js): shared, validated revision per chapter.
   if (revisionStore && revisionGenerator) {

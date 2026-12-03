@@ -21,9 +21,10 @@ export class NotesStore {
   }
 
   /** This student's latest note for the same notes-cache key (topic × language × versions). */
-  findByCacheKey(userId, cacheKey) {
+  /** The student's own copy for this exam (shared keys span an exam family). */
+  findByCacheKey(userId, cacheKey, examId = null) {
     if (!cacheKey) return null;
-    return this.notes.findOne({ userId, cacheKey }, { sort: { createdAt: -1 } });
+    return this.notes.findOne({ userId, cacheKey, ...(examId ? { examId } : {}) }, { sort: { createdAt: -1 } });
   }
 
   find(userId, id) {

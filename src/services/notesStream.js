@@ -107,13 +107,11 @@ export function registerNotesStream(api, deps) {
       }
     };
     const variant = body.variant ?? 'standard';
-    const sharedKey = NotesCache.key({
-      examId: exam.id,
-      targetId: target.targetId,
-      language,
-      coverage: 'complete',
-      syllabusVersion: target.syllabusVersion,
-    });
+    const keyParts = { examId: exam.id, targetId: target.targetId, language, coverage: 'complete', syllabusVersion: target.syllabusVersion };
+    // Shared per exam family where the content is identical (see NotesCache.scopedKey).
+    const sharedKey = NotesCache.scopedKey({ ...keyParts, scopeText: target.scope ?? '' });
+    // Copies cached before v2 (per exam) are still served to that same exam.
+    const legacyKey = NotesCache.key(keyParts);
     // Personalised: this student's own key (and AI job), never the shared one.
     const cacheKey = variant === 'standard' ? sharedKey : `p:${userId}:${variant}:${sharedKey}`;
     const save = (content, model) =>
@@ -148,9 +146,12 @@ export function registerNotesStream(api, deps) {
       const previous = await db(() => notes.findByRequestKey(userId, body.requestKey));
       if (previous) return finish(previous, 'saved');
       if (!regenerate) {
-        const own = await db(() => notes.findByCacheKey(userId, cacheKey));
+        const own = await db(() => notes.findByCacheKey(userId, cacheKey, exam.id));
         if (own) return finish(own, 'saved');
-        const shared = notesCache && variant === 'standard' ? await db(() => notesCache.get(cacheKey)) : null;
+        const shared =
+          notesCache && variant === 'standard'
+            ? ((await db(() => notesCache.get(cacheKey))) ?? (await db(() => notesCache.get(legacyKey))))
+            : null;
         if (shared) {
           const { note } = await db(() => save(shared.content, shared.model));
           return finish(note, 'cache');
@@ -160,7 +161,8 @@ export function registerNotesStream(api, deps) {
 
       let job = jobs.get(cacheKey);
       const joined = Boolean(job);
-      if (!job) job = startJob(cacheKey, exam, target, language, variant);
+      // Standard notes are shared across the family: the AI sees the family, not one exam.
+      if (!job) job = startJob(cacheKey, variant === 'standard' ? NotesCache.familyExam(exam) : exam, target, language, variant);
       send('status', { stage: 'generating', joined });
       if (job.lastPartial) send('partial', { content: job.lastPartial });
       const listener = (content) => send('partial', { content });

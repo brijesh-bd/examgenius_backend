@@ -49,7 +49,7 @@ export function levelPlan(difficulty, count, mix = MIXED_DISTRIBUTION) {
   return [['easy', easy], ['medium', count - easy - hard], ['hard', hard]].filter(([, n]) => n > 0);
 }
 
-export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports, config }) {
+export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports, config, subscription = null }) {
   // Learning-only subjects (Computer Networks, Physics, …) are not mock-test sections.
   const subjectsOf = (exam) => (getSyllabus(exam.id)?.subjects ?? []).filter((s) => !s.learningOnly);
   const practiceMarking = { marks: config.practice?.correctMark ?? 1, negative: config.practice?.negativeMark ?? 0.25 };
@@ -154,7 +154,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
         const s = await practice.findSession(userId, prev.sessionId);
         if (s) return res.status(201).json(toPublicSession(s));
       }
-      const work = start(body, exam, userId);
+      const work = limited(req.user, () => start(body, exam, userId));
       inflight.set(flightKey, work);
       try {
         return res.status(201).json(toPublicSession(await work));
@@ -162,8 +162,19 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
         inflight.delete(flightKey);
       }
     }
-    res.status(201).json(toPublicSession(await start(body, exam, userId)));
+    res.status(201).json(toPublicSession(await limited(req.user, () => start(body, exam, userId))));
   });
+
+  /** Daily mock limit of the student's plan: reserved first, given back if the test fails. */
+  async function limited(user, fn) {
+    const reservation = subscription ? await subscription.reserveMock(user) : null;
+    try {
+      return await fn();
+    } catch (err) {
+      await subscription?.releaseMock(reservation);
+      throw err;
+    }
+  }
 
   async function start(body, exam, userId) {
     const subjects = subjectsOf(exam);

@@ -176,6 +176,32 @@ export class SubscriptionService {
     });
   }
 
+  /**
+   * Reserves one mock test for today (atomic, like [reserveGeneration]).
+   * mocksPerDay null/undefined = unlimited. Give it back with [releaseMock]
+   * if the test cannot be assembled.
+   */
+  async reserveMock(user) {
+    const max = this.limitsFor(user).mocksPerDay;
+    if (max == null) return null;
+    const _id = this.#usageId(user);
+    try {
+      const updated = await this.usage.findOneAndUpdate(
+        { _id, mocks: { $not: { $gte: max } } },
+        { $inc: { mocks: 1 }, $setOnInsert: { userId: user._id, date: this.#today(user) } },
+        { upsert: true, returnDocument: 'after' },
+      );
+      if (updated) return { _id };
+    } catch (err) {
+      if (err?.code !== 11000) throw err;
+    }
+    throw new LimitError('DAILY_MOCKS', `Your plan allows ${max} mock test(s) per day`, { max, resetsAt: this.resetsAt(user) });
+  }
+
+  async releaseMock(reservation) {
+    if (reservation) await this.usage.updateOne({ _id: reservation._id }, { $inc: { mocks: -1 } });
+  }
+
   /** Gives back a reservation (set failed) or trims it (fewer questions). */
   async release(reservation, { unusedQuestions = reservation.count, refundSet = true } = {}) {
     await this.usage.updateOne(

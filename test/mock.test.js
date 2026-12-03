@@ -329,3 +329,26 @@ test('reports pull a question back for review; admin approves/rejects; rejected 
   assert.equal(fix.body.status, 'approved');
   assert.equal(fix.body.correctIndex, 1);
 });
+
+test('daily mock limit: independent sets until the plan limit; a failed test gives its slot back', async () => {
+  config.plans.free.mocksPerDay = 2;
+  try {
+    const token = (await register('9411100099')).token;
+    const body = (key) => ({ examId: 'ssc_cgl', kind: 'full', language: 'en', difficulty: 'mixed', requestKey: key });
+    const a = await call('POST', '/mock/start', body('limit-key-0001'), token);
+    assert.equal(a.status, 201, JSON.stringify(a.body));
+    // Same requestKey again = the same test, not a second slot.
+    assert.equal((await call('POST', '/mock/start', body('limit-key-0001'), token)).body.sessionId, a.body.sessionId);
+    // A test that cannot be built does not use a slot.
+    const bad = await call('POST', '/mock/start', { examId: 'ssc_cgl', kind: 'chapter', topicIds: ['no.such.topic'], language: 'en' }, token);
+    assert.equal(bad.status, 400);
+    const b = await call('POST', '/mock/start', body('limit-key-0002'), token);
+    assert.equal(b.status, 201);
+    assert.notEqual(b.body.sessionId, a.body.sessionId, 'independent second set');
+    const c = await call('POST', '/mock/start', body('limit-key-0003'), token);
+    assert.equal(c.status, 403);
+    assert.equal(c.body.code, 'DAILY_MOCKS');
+  } finally {
+    delete config.plans.free.mocksPerDay;
+  }
+});

@@ -85,6 +85,8 @@ export const config = {
       // sets are unlimited by default. Set FREE_MAX_SAVED to cap them again.
       maxSaved: env.FREE_MAX_SAVED ? Number(env.FREE_MAX_SAVED) : null,
       customCount: false,
+      // Mock tests have their own daily count (a full mock is far larger than a practice set).
+      mocksPerDay: optionalNumber(env.FREE_MOCKS_PER_DAY, 2),
     },
     pro: {
       // Fair use: generous, but caps a runaway AI bill.
@@ -92,6 +94,7 @@ export const config = {
       aiSetsPerDay: optionalNumber(env.PRO_AI_SETS_PER_DAY, null),
       maxQuestionsPerSet: Number(env.PRO_MAX_QUESTIONS_PER_SET ?? 40),
       customCount: true,
+      mocksPerDay: optionalNumber(env.PRO_MOCKS_PER_DAY, null),
     },
     trialDays: Number(env.TRIAL_DAYS ?? 7),
     // Shown on the Plans screen (prices include GST). Payment is not wired yet.

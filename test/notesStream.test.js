@@ -446,3 +446,23 @@ test('bold-only lines become sub-headings; labels stay; repeated passages are re
   assert.deepEqual(c.quickRevision, ['r']);
   assert.deepEqual(c.keyPoints, ['k'], 'summary lines may not copy long passages');
 });
+
+// ── Shared notes v2: one copy per exam family where the content is identical ──
+test('shared key: same family + same scope shares; other family, scope or language does not', () => {
+  const base = { targetId: NODE, language: 'en', syllabusVersion: 3, scopeText: 'Work: definition' };
+  const k = (o) => NotesCache.scopedKey({ ...base, ...o });
+  assert.equal(k({ examId: 'rrb_group_d' }), k({ examId: 'rrb_alp' }), 'Railway exams share');
+  assert.notEqual(k({ examId: 'rrb_group_d' }), k({ examId: 'ssc_cgl' }), 'other family');
+  assert.notEqual(k({ examId: 'rrb_group_d' }), k({ examId: 'rrb_alp', scopeText: 'Work: definition + units' }), 'other scope');
+  assert.notEqual(k({ examId: 'rrb_group_d' }), k({ examId: 'rrb_group_d', language: 'hi' }), 'Hindi kept separate');
+  assert.match(NotesCache.familyExam({ id: 'rrb_alp', name: 'RRB ALP' }).name, /^Railway examinations \(/);
+});
+
+test('another Railway exam, same leaf and content: served from the shared copy (no AI call); AI saw the family', async () => {
+  assert.match(fake.requests[0].exam.name, /^Railway examinations/, 'family-shared notes are not worded for one exam');
+  const calls = fake.calls;
+  const r = await stream('c', { ...req('family-alp-0001'), examId: 'rrb_alp' });
+  assert.equal(done(r).source, 'cache');
+  assert.equal(done(r).note.exam?.id ?? done(r).note.examId, 'rrb_alp', 'private Library copy belongs to the student’s exam');
+  assert.equal(fake.calls, calls);
+});
