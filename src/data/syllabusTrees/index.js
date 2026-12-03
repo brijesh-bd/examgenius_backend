@@ -3,6 +3,7 @@ import { TreeSyllabus } from './engine.js';
 import { EXAM_SYLLABUS, SUBJECT_NAMES, TREE_SOURCES } from './exams.js';
 import { REASONING } from './reasoning.js';
 import { GENERAL_AWARENESS } from './generalAwareness.js';
+import { GA_ADDITIONS, GA_RETIRED, GA_STATUS_CAP, staticGkScope } from './generalAwarenessAdditions.js';
 import { GENERAL_SCIENCE } from './generalScience.js';
 import { SM_LOGICAL, SM_MENTAL, SM_SCIENCE_MATH } from './stationMaster.js';
 import { ENGLISH } from './english.js';
@@ -129,7 +130,16 @@ export const SYLLABI = [
   make('railway_reasoning', 'rr', 'reasoning', REASONING),
   // Shared library; Railway and SSC exams each keep their own mapping.
   // (syllabusId kept from v1 so database ids stay stable.)
-  make('railway_general_awareness', 'ga', 'general_awareness', GENERAL_AWARENESS, [RAILWAY, SSC, BANK]),
+  // v2 (2026-12-03): GA deepened in place — 18 Static GK chapters, History/Geography/Polity/Economics
+  // branches; old shallow leaves retired (ids resolve, replacedBy), Static GK scoped per exam.
+  Object.assign(
+    new TreeSyllabus({
+      syllabusId: 'railway_general_awareness', prefix: 'ga', subjectId: 'general_awareness', text: GENERAL_AWARENESS,
+      mapping: mappingFor('general_awareness', [RAILWAY, SSC, BANK]), difficulty, additions: GA_ADDITIONS,
+      retired: GA_RETIRED, statusCap: GA_STATUS_CAP, topicScope: staticGkScope,
+    }),
+    { version: 2 },
+  ),
   // v3 (2026-11-30): subtopics + microtopics added (old ids kept).
   Object.assign(make('railway_general_science', 'gs', 'general_science', GENERAL_SCIENCE), { version: 3 }),
   // Station Master (CEN 08/2026): the CEN's own sections, verbatim.

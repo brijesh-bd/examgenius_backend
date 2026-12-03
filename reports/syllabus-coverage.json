@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-30T09:11:58.692Z",
+  "generatedAt": "2026-12-03T06:19:02.040Z",
   "coverage": [
     {
       "examId": "rrb_ntpc",
@@ -34,14 +34,14 @@
         {
           "subjectId": "general_awareness",
           "chapters": 9,
-          "topics": 29,
-          "subtopics": 20,
-          "concepts": 99,
+          "topics": 47,
+          "subtopics": 173,
+          "concepts": 502,
           "status": {
             "official": 0,
             "supplementary": 0,
             "unverified": 9,
-            "draft": 148
+            "draft": 722
           }
         }
       ]
@@ -79,14 +79,14 @@
         {
           "subjectId": "general_awareness",
           "chapters": 8,
-          "topics": 26,
-          "subtopics": 20,
-          "concepts": 95,
+          "topics": 41,
+          "subtopics": 166,
+          "concepts": 484,
           "status": {
             "official": 0,
             "supplementary": 0,
             "unverified": 5,
-            "draft": 144
+            "draft": 694
           }
         },
         {
@@ -100,6 +100,45 @@
             "supplementary": 0,
             "unverified": 3,
             "draft": 441
+          }
+        },
+        {
+          "subjectId": "physics",
+          "chapters": 21,
+          "topics": 77,
+          "subtopics": 250,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 29,
+            "unverified": 19,
+            "draft": 300
+          }
+        },
+        {
+          "subjectId": "chemistry",
+          "chapters": 18,
+          "topics": 64,
+          "subtopics": 194,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 50,
+            "unverified": 15,
+            "draft": 211
+          }
+        },
+        {
+          "subjectId": "biology",
+          "chapters": 22,
+          "topics": 72,
+          "subtopics": 216,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 22,
+            "draft": 288
           }
         }
       ]
@@ -146,6 +185,45 @@
             "unverified": 3,
             "draft": 441
           }
+        },
+        {
+          "subjectId": "physics",
+          "chapters": 21,
+          "topics": 77,
+          "subtopics": 250,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 29,
+            "unverified": 19,
+            "draft": 300
+          }
+        },
+        {
+          "subjectId": "chemistry",
+          "chapters": 18,
+          "topics": 64,
+          "subtopics": 194,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 50,
+            "unverified": 15,
+            "draft": 211
+          }
+        },
+        {
+          "subjectId": "biology",
+          "chapters": 22,
+          "topics": 72,
+          "subtopics": 216,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 22,
+            "draft": 288
+          }
         }
       ]
     },
@@ -182,14 +260,14 @@
         {
           "subjectId": "general_awareness",
           "chapters": 8,
-          "topics": 26,
-          "subtopics": 20,
-          "concepts": 95,
+          "topics": 44,
+          "subtopics": 173,
+          "concepts": 498,
           "status": {
             "official": 0,
             "supplementary": 0,
             "unverified": 8,
-            "draft": 141
+            "draft": 715
           }
         },
         {
@@ -203,6 +281,45 @@
             "supplementary": 0,
             "unverified": 3,
             "draft": 441
+          }
+        },
+        {
+          "subjectId": "physics",
+          "chapters": 21,
+          "topics": 77,
+          "subtopics": 250,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 29,
+            "unverified": 19,
+            "draft": 300
+          }
+        },
+        {
+          "subjectId": "chemistry",
+          "chapters": 18,
+          "topics": 64,
+          "subtopics": 194,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 50,
+            "unverified": 15,
+            "draft": 211
+          }
+        },
+        {
+          "subjectId": "biology",
+          "chapters": 22,
+          "topics": 72,
+          "subtopics": 216,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 22,
+            "draft": 288
           }
         }
       ]
@@ -240,14 +357,14 @@
         {
           "subjectId": "general_awareness",
           "chapters": 8,
-          "topics": 26,
-          "subtopics": 20,
-          "concepts": 95,
+          "topics": 44,
+          "subtopics": 173,
+          "concepts": 498,
           "status": {
             "official": 0,
             "supplementary": 0,
             "unverified": 8,
-            "draft": 141
+            "draft": 715
           }
         }
       ]
@@ -330,14 +447,14 @@
         {
           "subjectId": "general_awareness",
           "chapters": 6,
-          "topics": 17,
-          "subtopics": 0,
-          "concepts": 43,
+          "topics": 31,
+          "subtopics": 112,
+          "concepts": 275,
           "status": {
             "official": 0,
             "supplementary": 0,
             "unverified": 5,
-            "draft": 61
+            "draft": 419
           }
         },
         {
@@ -362,12 +479,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 9,
-          "topics": 29,
-          "subtopics": 20,
-          "concepts": 99,
+          "topics": 47,
+          "subtopics": 173,
+          "concepts": 502,
           "status": {
             "official": 8,
-            "supplementary": 149,
+            "supplementary": 723,
             "unverified": 0,
             "draft": 0
           }
@@ -427,12 +544,12 @@
         {
           "subjectId": "statistics",
           "chapters": 12,
-          "topics": 0,
-          "subtopics": 0,
+          "topics": 35,
+          "subtopics": 112,
           "concepts": 0,
           "status": {
             "official": 12,
-            "supplementary": 0,
+            "supplementary": 147,
             "unverified": 0,
             "draft": 0
           }
@@ -459,12 +576,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 9,
-          "topics": 29,
-          "subtopics": 20,
-          "concepts": 99,
+          "topics": 47,
+          "subtopics": 173,
+          "concepts": 502,
           "status": {
             "official": 8,
-            "supplementary": 149,
+            "supplementary": 723,
             "unverified": 0,
             "draft": 0
           }
@@ -530,12 +647,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 6,
-          "topics": 23,
-          "subtopics": 20,
-          "concepts": 81,
+          "topics": 26,
+          "subtopics": 124,
+          "concepts": 371,
           "status": {
             "official": 7,
-            "supplementary": 123,
+            "supplementary": 520,
             "unverified": 0,
             "draft": 0
           }
@@ -588,12 +705,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 9,
-          "topics": 29,
-          "subtopics": 20,
-          "concepts": 99,
+          "topics": 47,
+          "subtopics": 173,
+          "concepts": 502,
           "status": {
-            "official": 9,
-            "supplementary": 148,
+            "official": 8,
+            "supplementary": 723,
             "unverified": 0,
             "draft": 0
           }
@@ -646,12 +763,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 9,
-          "topics": 29,
-          "subtopics": 20,
-          "concepts": 99,
+          "topics": 47,
+          "subtopics": 173,
+          "concepts": 502,
           "status": {
             "official": 8,
-            "supplementary": 149,
+            "supplementary": 723,
             "unverified": 0,
             "draft": 0
           }
@@ -704,12 +821,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 9,
-          "topics": 29,
-          "subtopics": 20,
-          "concepts": 99,
+          "topics": 47,
+          "subtopics": 173,
+          "concepts": 502,
           "status": {
             "official": 8,
-            "supplementary": 149,
+            "supplementary": 723,
             "unverified": 0,
             "draft": 0
           }
@@ -775,12 +892,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 9,
-          "topics": 29,
-          "subtopics": 20,
-          "concepts": 99,
+          "topics": 47,
+          "subtopics": 173,
+          "concepts": 502,
           "status": {
-            "official": 9,
-            "supplementary": 148,
+            "official": 8,
+            "supplementary": 723,
             "unverified": 0,
             "draft": 0
           }
@@ -820,12 +937,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 9,
-          "topics": 29,
-          "subtopics": 20,
-          "concepts": 99,
+          "topics": 47,
+          "subtopics": 173,
+          "concepts": 502,
           "status": {
-            "official": 9,
-            "supplementary": 148,
+            "official": 8,
+            "supplementary": 723,
             "unverified": 0,
             "draft": 0
           }
@@ -878,12 +995,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 9,
-          "topics": 29,
-          "subtopics": 20,
-          "concepts": 99,
+          "topics": 47,
+          "subtopics": 173,
+          "concepts": 502,
           "status": {
             "official": 8,
-            "supplementary": 149,
+            "supplementary": 723,
             "unverified": 0,
             "draft": 0
           }
@@ -936,12 +1053,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 9,
-          "topics": 29,
-          "subtopics": 20,
-          "concepts": 99,
+          "topics": 47,
+          "subtopics": 173,
+          "concepts": 502,
           "status": {
             "official": 8,
-            "supplementary": 149,
+            "supplementary": 723,
             "unverified": 0,
             "draft": 0
           }
@@ -994,14 +1111,14 @@
         {
           "subjectId": "general_awareness",
           "chapters": 6,
-          "topics": 21,
-          "subtopics": 0,
-          "concepts": 57,
+          "topics": 33,
+          "subtopics": 124,
+          "concepts": 324,
           "status": {
             "official": 0,
             "supplementary": 0,
             "unverified": 0,
-            "draft": 84
+            "draft": 487
           }
         },
         {
@@ -1094,6 +1211,71 @@
             "unverified": 0,
             "draft": 373
           }
+        },
+        {
+          "subjectId": "computer_networks",
+          "chapters": 12,
+          "topics": 70,
+          "subtopics": 315,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 0,
+            "draft": 397
+          }
+        },
+        {
+          "subjectId": "operating_systems",
+          "chapters": 17,
+          "topics": 52,
+          "subtopics": 177,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 0,
+            "draft": 246
+          }
+        },
+        {
+          "subjectId": "dbms",
+          "chapters": 14,
+          "topics": 43,
+          "subtopics": 130,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 0,
+            "draft": 187
+          }
+        },
+        {
+          "subjectId": "data_structures",
+          "chapters": 11,
+          "topics": 30,
+          "subtopics": 84,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 0,
+            "draft": 125
+          }
+        },
+        {
+          "subjectId": "algorithms",
+          "chapters": 11,
+          "topics": 24,
+          "subtopics": 74,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 0,
+            "unverified": 0,
+            "draft": 109
+          }
         }
       ]
     },
@@ -1152,6 +1334,71 @@
             "unverified": 0,
             "draft": 0
           }
+        },
+        {
+          "subjectId": "computer_networks",
+          "chapters": 12,
+          "topics": 70,
+          "subtopics": 315,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 397,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "operating_systems",
+          "chapters": 17,
+          "topics": 52,
+          "subtopics": 177,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 246,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "dbms",
+          "chapters": 14,
+          "topics": 43,
+          "subtopics": 130,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 187,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "data_structures",
+          "chapters": 11,
+          "topics": 30,
+          "subtopics": 84,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 125,
+            "unverified": 0,
+            "draft": 0
+          }
+        },
+        {
+          "subjectId": "algorithms",
+          "chapters": 11,
+          "topics": 24,
+          "subtopics": 74,
+          "concepts": 0,
+          "status": {
+            "official": 0,
+            "supplementary": 109,
+            "unverified": 0,
+            "draft": 0
+          }
         }
       ]
     },
@@ -1162,12 +1409,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 6,
-          "topics": 21,
-          "subtopics": 0,
-          "concepts": 57,
+          "topics": 33,
+          "subtopics": 124,
+          "concepts": 324,
           "status": {
             "official": 0,
-            "supplementary": 84,
+            "supplementary": 487,
             "unverified": 0,
             "draft": 0
           }
@@ -1246,12 +1493,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 6,
-          "topics": 21,
-          "subtopics": 0,
-          "concepts": 57,
+          "topics": 33,
+          "subtopics": 124,
+          "concepts": 324,
           "status": {
             "official": 0,
-            "supplementary": 84,
+            "supplementary": 487,
             "unverified": 0,
             "draft": 0
           }
@@ -1317,12 +1564,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 6,
-          "topics": 21,
-          "subtopics": 0,
-          "concepts": 57,
+          "topics": 33,
+          "subtopics": 124,
+          "concepts": 324,
           "status": {
             "official": 0,
-            "supplementary": 84,
+            "supplementary": 487,
             "unverified": 0,
             "draft": 0
           }
@@ -1414,12 +1661,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 6,
-          "topics": 21,
-          "subtopics": 0,
-          "concepts": 57,
+          "topics": 33,
+          "subtopics": 124,
+          "concepts": 324,
           "status": {
             "official": 0,
-            "supplementary": 84,
+            "supplementary": 487,
             "unverified": 0,
             "draft": 0
           }
@@ -1511,12 +1758,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 6,
-          "topics": 21,
-          "subtopics": 0,
-          "concepts": 57,
+          "topics": 33,
+          "subtopics": 124,
+          "concepts": 324,
           "status": {
             "official": 0,
-            "supplementary": 84,
+            "supplementary": 487,
             "unverified": 0,
             "draft": 0
           }
@@ -1595,12 +1842,12 @@
         {
           "subjectId": "general_awareness",
           "chapters": 6,
-          "topics": 21,
-          "subtopics": 0,
-          "concepts": 57,
+          "topics": 33,
+          "subtopics": 124,
+          "concepts": 324,
           "status": {
             "official": 0,
-            "supplementary": 84,
+            "supplementary": 487,
             "unverified": 0,
             "draft": 0
           }

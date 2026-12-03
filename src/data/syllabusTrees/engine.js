@@ -68,8 +68,15 @@ export class TreeSyllabus {
    * extendTree). They are flagged `added`; under a verifiedAll (official)
    * mapping they are 'supplementary', never 'official'.
    */
-  constructor({ syllabusId, prefix, subjectId, text, mapping, difficulty = {}, additions = null }) {
+  constructor({ syllabusId, prefix, subjectId, text, mapping, difficulty = {}, additions = null, retired = {}, statusCap = {}, topicScope = null }) {
     Object.assign(this, { syllabusId, prefix, subjectId, mapping, difficultyByExam: difficulty });
+    // retired: slugPath → replacement slugPath. Retired nodes keep their ids and
+    // still resolve (old notes, progress, links) but leave navigation/search.
+    this.retired = new Map(Object.entries(retired).map(([k, v]) => [`${prefix}.${k}`, v ? `${prefix}.${v}` : null]));
+    // statusCap: slugPath → status; that branch is never shown as official (e.g. World History).
+    this.statusCap = new Map(Object.entries(statusCap).map(([k, v]) => [`${prefix}.${k}`, v]));
+    // topicScope(examId, chapterSlug) → topic slugs, or null = mapping as written.
+    this.topicScope = topicScope;
     this.nodes = new Map();
     this.children = new Map([[prefix, []]]);
     this.problems = [];
@@ -150,11 +157,27 @@ export class TreeSyllabus {
     if (!n || n.hidden) return false;
     const e = this.entry(examId, n.chapterSlug);
     if (!e) return false;
-    return !e.topics || n.nodeType === 'chapter' || e.topics.includes(n.topicSlug);
+    const topics = this.topicScope?.(examId, n.chapterSlug) ?? e.topics;
+    if (!topics || n.nodeType === 'chapter' || topics.includes(n.topicSlug)) return true;
+    // Retired topics stay reachable by id for every exam that had them.
+    return this.isRetired(id) && (!e.topics || e.topics.includes(n.topicSlug));
   }
 
+  /** Retired node, or below one. */
+  isRetired(id) {
+    for (let n = this.getNode(id); n; n = this.getNode(n.parentId)) if (this.retired.has(n.nodeId)) return true;
+    return false;
+  }
+
+  /** Replacement for a retired node (nearest retired ancestor's), else null. */
+  replacedBy(id) {
+    for (let n = this.getNode(id); n; n = this.getNode(n.parentId)) if (this.retired.has(n.nodeId)) return this.retired.get(n.nodeId);
+    return null;
+  }
+
+  /** Navigation children: applicable and not retired. */
   childIds(examId, id) {
-    return (this.children.get(id) ?? []).filter((c) => this.isApplicable(examId, c));
+    return (this.children.get(id) ?? []).filter((c) => this.isApplicable(examId, c) && !this.retired.has(c));
   }
 
   /** Applicable leaves under a node, in order. */
@@ -189,6 +212,16 @@ export class TreeSyllabus {
 
   /** official / unverified / draft for this exam (below chapter: draft). */
   status(examId, id) {
+    const s = this.rawStatus(examId, id);
+    if (s !== 'official') return s;
+    for (let n = this.getNode(id); n; n = this.getNode(n.parentId)) {
+      const cap = this.statusCap.get(n.nodeId);
+      if (cap) return cap;
+    }
+    return s;
+  }
+
+  rawStatus(examId, id) {
     const n = this.getNode(id);
     const e = n && this.entry(examId, n.chapterSlug);
     if (!e) return null;
@@ -234,6 +267,11 @@ export class TreeSyllabus {
     if (n.added) out.added = true; // detail added below the verified source text
     const superseded = this.supersededBy(examId, n.nodeId);
     if (superseded) out.supersededBy = superseded;
+    if (this.isRetired(n.nodeId)) {
+      out.retired = true;
+      const r = this.replacedBy(n.nodeId);
+      if (r) out.replacedBy = r;
+    }
     if (withCounts && out.hasChildren) out.conceptCount = this.leafIds(examId, n.nodeId).length;
     return out;
   }
@@ -253,7 +291,7 @@ export class TreeSyllabus {
     if (!q) return [];
     const hits = [];
     for (const n of this.nodes.values()) {
-      if (!this.isApplicable(examId, n.nodeId) || this.supersededBy(examId, n.nodeId)) continue;
+      if (!this.isApplicable(examId, n.nodeId) || this.supersededBy(examId, n.nodeId) || this.isRetired(n.nodeId)) continue;
       const en = norm(n.titleEn);
       const hi = norm(n.titleHi);
       const score = en.startsWith(q) || hi.startsWith(q) ? 0 : en.includes(q) || hi.includes(q) ? 1 : -1;
@@ -289,11 +327,22 @@ export class TreeSyllabus {
     for (const n of this.nodes.values()) {
       if (!n.titleEn || !n.titleHi) problems.push(`${n.nodeId}: missing English or Hindi title`);
       if (!/^[a-z0-9_]+$/.test(n.slug)) problems.push(`${n.nodeId}: slug must be snake_case`);
+      if (this.retired.has(n.nodeId)) continue; // may share its replacement's title
       const key = `${n.parentId}|${norm(n.titleEn)}`;
       if (seen.has(key)) problems.push(`${n.nodeId}: duplicate title under ${n.parentId}`);
       seen.set(key, n.nodeId);
     }
+    for (const [id, to] of this.retired) {
+      if (!this.nodes.has(id)) problems.push(`retired unknown node ${id}`);
+      if (to && (!this.nodes.has(to) || this.isRetired(to))) problems.push(`${id}: replacedBy ${to} is not a live node`);
+    }
+    for (const id of this.statusCap.keys()) if (!this.nodes.has(id)) problems.push(`statusCap unknown node ${id}`);
     for (const [examId, chapters] of Object.entries(this.mapping)) {
+      for (const slug of Object.keys(chapters)) {
+        for (const t of this.topicScope?.(examId, slug) ?? []) {
+          if (!this.nodes.has(`${this.prefix}.${slug}.${t}`)) problems.push(`${examId}.${slug}: scope topic ${t} unknown`);
+        }
+      }
       for (const [slug, e] of Object.entries(chapters)) {
         const c = this.getNode(`${this.prefix}.${slug}`);
         if (!c) problems.push(`${examId}: unknown chapter ${slug}`);
@@ -311,7 +360,7 @@ export class TreeSyllabus {
   counts(examId) {
     const c = { chapters: 0, topics: 0, subtopics: 0, concepts: 0, status: { official: 0, supplementary: 0, unverified: 0, draft: 0 } };
     for (const n of this.nodes.values()) {
-      if (!this.isApplicable(examId, n.nodeId)) continue;
+      if (!this.isApplicable(examId, n.nodeId) || this.isRetired(n.nodeId)) continue;
       c[{ chapter: 'chapters', topic: 'topics', subtopic: 'subtopics', concept: 'concepts' }[n.nodeType]]++;
       c.status[this.status(examId, n.nodeId)]++;
     }

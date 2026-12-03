@@ -104,6 +104,8 @@ export function nodeDocuments() {
         displayOrder: n.displayOrder,
         syllabusVersion: VERSION,
         isActive: true,
+        // Retired (replaced) nodes stay stored and resolvable; field only when set so other hashes don't change.
+        ...(s.isRetired?.(n.nodeId) ? { retired: true, replacedBy: s.replacedBy(n.nodeId) } : {}),
       };
       const contentHash = crypto.createHash('sha256').update(JSON.stringify(content)).digest('hex');
       return { _id: `${s.syllabusId}:${n.nodeId}`, ...content, contentHash };
