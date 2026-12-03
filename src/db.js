@@ -49,6 +49,9 @@ export async function connectDb({ uri, db: dbName }) {
     revisionProgress: db.collection('revision_progress'),
     // Current Affairs: dated, source-attributed items; never deleted (archive = older months).
     currentAffairs: db.collection('current_affairs'),
+    // Shared Current Affairs learning content (notes / revision / question pools) + admin audit log.
+    caContent: db.collection('ca_content'),
+    caContentAudit: db.collection('ca_content_audit'),
     // Question-pool capacity / difficulty distribution (services/bankPools.js), _id = scope.
     poolConfig: db.collection('pool_config'),
     // Per student × canonical question: attempts, last status, bookmark (services/learnPractice.js).
@@ -84,6 +87,11 @@ export async function connectDb({ uri, db: dbName }) {
     collections.currentAffairs.createIndex({ status: 1, monthKey: -1, week: 1, category: 1, publishedOn: -1 }),
     collections.currentAffairs.createIndex({ urlKeys: 1 }),
     collections.currentAffairs.createIndex({ titleKey: 1 }),
+    collections.currentAffairs.createIndex({ status: 1, publishedOn: 1 }),
+    // _id is the cache key (unique by definition); these serve admin lists and lock take-over.
+    collections.caContent.createIndex({ status: 1, type: 1, updatedAt: -1 }),
+    collections.caContent.createIndex({ status: 1, lockUntil: 1 }),
+    collections.caContentAudit.createIndex({ key: 1, at: -1 }),
     collections.revisionContent.createIndex({ key: 1, status: 1, version: -1 }),
     collections.revisionContent.createIndex({ status: 1, createdAt: -1 }),
     // Readable copy of any revision version (old copies stay served after a REVISION_VERSION bump).

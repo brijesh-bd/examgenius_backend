@@ -1,4 +1,5 @@
 import { CurrentAffairsStore } from './services/currentAffairs.js';
+import { CaContentStore, createCaGenerator } from './services/caLearning.js';
 import { aiMode, config } from './config.js';
 import { createApp } from './app.js';
 import { connectDb } from './db.js';
@@ -61,6 +62,8 @@ const app = createApp({
   questionHistory: new QuestionHistory(db.userQuestionHistory),
   revisionStore: new RevisionStore(db),
   currentAffairs: new CurrentAffairsStore(db),
+  caContent: new CaContentStore(db),
+  caGenerator: createCaGenerator(config.ai),
   revisionGenerator: createRevisionGenerator(config.ai),
   logRequests: true,
 });

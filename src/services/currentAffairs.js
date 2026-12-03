@@ -179,9 +179,119 @@ export class CurrentAffairsStore {
   count(query) {
     return this.col.countDocuments(query);
   }
+
+  /** [{id, count}] of a field among matching records, most common first. */
+  async facet(query, field) {
+    const rows = await this.col
+      .aggregate([{ $match: query }, { $group: { _id: `$${field}`, count: { $sum: 1 } } }, { $sort: { count: -1, _id: 1 } }, { $limit: 100 }])
+      .toArray();
+    return rows.map((r) => ({ id: r._id, count: r.count }));
+  }
+
+  /** All matching verified records (generation input), oldest first, capped. */
+  records(query, limit) {
+    return this.col.find(query).sort({ publishedOn: 1, _id: 1 }).limit(limit).toArray();
+  }
 }
 
-const examFamily = (examId) => (/^rrb_/.test(examId) ? 'railway' : /^ssc_/.test(examId) ? 'ssc' : /^(ibps|sbi)_/.test(examId) ? 'banking' : null);
+export const examFamily = (examId) => (/^rrb_/.test(examId) ? 'railway' : /^ssc_/.test(examId) ? 'ssc' : /^(ibps|sbi)_/.test(examId) ? 'banking' : null);
+
+// ───────────────────────── Selection (shared by listing and generation) ─────────────────────────
+// Period kinds (exactly one):
+//   window — default: the latest WINDOW_MONTHS months (a moving VIEW; nothing is deleted)
+//   month  — year + month, optionally week 1–5
+//   months — up to MAX_MONTHS distinct months ("2026-11,2026-10")
+//   range  — from/to (YYYY-MM-DD, inclusive), at most MAX_RANGE_DAYS days
+// Week definition (unchanged since v1): week = ceil(day / 7), capped at 5 —
+// days 1–7 = week 1, 8–14 = 2, 15–21 = 3, 22–28 = 4, 29–31 = 5.
+export const MAX_MONTHS = 12;
+export const MAX_RANGE_DAYS = 366;
+const YM = /^(\d{4})-(\d{2})$/;
+const badQuery = (message) => Object.assign(new Error(message), { code: 'BAD_QUERY' });
+
+const SelectionInput = z.object({
+  examId: z.string().max(60).optional(),
+  year: z.coerce.number().int().min(2000).max(2100).optional(),
+  month: z.coerce.number().int().min(1).max(12).optional(),
+  week: z.coerce.number().int().min(1).max(5).optional(),
+  months: z.union([z.string().max(200), z.array(z.string().max(7)).max(MAX_MONTHS + 1)]).optional(),
+  from: ymd.optional(),
+  to: ymd.optional(),
+  category: z.enum(CATEGORY_IDS).optional(),
+  topic: z.string().trim().max(120).optional(),
+  q: z.string().trim().max(100).optional(),
+});
+
+const realDate = (s) => {
+  const [y, m, d] = s.split('-').map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d));
+  if (t.getUTCMonth() !== m - 1) throw badQuery(`Invalid date ${s}`);
+  return t;
+};
+
+/** Raw query/body → normalised selection. Throws {code: BAD_QUERY | UNKNOWN_EXAM}. */
+export function parseSelection(input = {}) {
+  const p = SelectionInput.parse(Object.fromEntries(Object.entries(input).filter(([, v]) => v !== '' && v != null)));
+  let family = null;
+  if (p.examId) {
+    family = examFamily(p.examId);
+    if (!family) throw Object.assign(new Error('Unknown exam'), { code: 'UNKNOWN_EXAM' });
+  }
+  const months = p.months == null ? [] : (Array.isArray(p.months) ? p.months : p.months.split(',')).map((m) => m.trim()).filter(Boolean);
+  const kinds = [p.year != null || p.month != null, months.length > 0, p.from != null || p.to != null].filter(Boolean).length;
+  if (kinds > 1) throw badQuery('Choose one period: a month, several months or a date range');
+  let period = { kind: 'window' };
+  if (p.year != null || p.month != null) {
+    if (p.year == null || p.month == null) throw badQuery('A month needs both year and month');
+    period = { kind: 'month', year: p.year, month: p.month, ...(p.week ? { week: p.week } : {}) };
+  } else if (months.length) {
+    const uniq = [...new Set(months)];
+    if (uniq.length > MAX_MONTHS) throw badQuery(`At most ${MAX_MONTHS} months`);
+    for (const m of uniq) {
+      const hit = YM.exec(m);
+      if (!hit || +hit[2] < 1 || +hit[2] > 12) throw badQuery(`Invalid month ${m} (use YYYY-MM)`);
+    }
+    period = { kind: 'months', months: uniq.sort().reverse() };
+  } else if (p.from != null || p.to != null) {
+    if (!p.from || !p.to) throw badQuery('A date range needs from and to');
+    const a = realDate(p.from);
+    const b = realDate(p.to);
+    if (a > b) throw badQuery('from must not be after to');
+    if ((b - a) / 86_400_000 + 1 > MAX_RANGE_DAYS) throw badQuery(`A date range can cover at most ${MAX_RANGE_DAYS} days`);
+    period = { kind: 'range', from: p.from, to: p.to };
+  }
+  if (p.week && period.kind !== 'month') throw badQuery('week needs year and month');
+  return { examId: p.examId ?? null, family, period, category: p.category ?? null, topic: p.topic || null, q: p.q || null };
+}
+
+/** MongoDB filter for a selection: verified records only, never drafts or rejected. */
+export function selectionQuery(sel, now = new Date()) {
+  const q = { status: 'verified' };
+  if (sel.family) q.examRelevance = sel.family;
+  const per = sel.period;
+  if (per.kind === 'window') q.monthKey = { $gte: monthKey(windowMonths(now).at(-1)) };
+  if (per.kind === 'month') {
+    q.monthKey = monthKey(per);
+    if (per.week) q.week = per.week;
+  }
+  if (per.kind === 'months') q.monthKey = { $in: per.months.map((m) => Number(m.replace('-', ''))) };
+  if (per.kind === 'range') q.publishedOn = { $gte: per.from, $lte: per.to };
+  if (sel.category) q.category = sel.category;
+  if (sel.topic) q.topic = sel.topic;
+  if (sel.q) {
+    const rx = new RegExp(sel.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    q.$or = [{ 'title.en': rx }, { 'title.hi': rx }, { topic: rx }, { keyFacts: rx }];
+  }
+  return q;
+}
+
+/** The selection as shown back to the app (the window resolves to its concrete months). */
+export function publicSelection(sel, now = new Date()) {
+  const period = sel.period.kind === 'window'
+    ? { kind: 'window', months: windowMonths(now).map((m) => `${m.year}-${String(m.month).padStart(2, '0')}`) }
+    : sel.period;
+  return { examId: sel.examId, family: sel.family, period, category: sel.category, topic: sel.topic, q: sel.q };
+}
 
 export function registerCurrentAffairsRoutes(api, { requireAuth, httpError, isAdmin, store, now = () => new Date() }) {
   const adminOnly = (req) => {
@@ -207,37 +317,44 @@ export function registerCurrentAffairsRoutes(api, { requireAuth, httpError, isAd
   });
 
   const ListQuery = z.object({
-    year: z.coerce.number().int().min(2000).max(2100).optional(),
-    month: z.coerce.number().int().min(1).max(12).optional(),
-    week: z.coerce.number().int().min(1).max(5).optional(),
-    category: z.enum(CATEGORY_IDS).optional(),
-    topic: z.string().max(120).optional(),
-    q: z.string().trim().max(100).optional(),
-    examId: z.string().max(60).optional(),
     language: z.enum(['en', 'hi']).default('en'),
     page: z.coerce.number().int().min(1).default(1),
     pageSize: z.coerce.number().int().min(1).max(50).default(20),
   });
 
-  // Default: the six-month window. year+month (with optional week) = one month / one week.
-  api.get('/current-affairs', requireAuth, async (req, res) => {
-    const p = ListQuery.parse(req.query);
-    if (p.week && !(p.year && p.month)) throw httpError(400, 'week needs year and month', 'BAD_QUERY');
-    const query = { status: 'verified', ...relevance(p.examId) };
-    if (p.year && p.month) query.monthKey = p.year * 100 + p.month;
-    else query.monthKey = { $gte: monthKey(windowMonths(now()).at(-1)) };
-    if (p.week) query.week = p.week;
-    if (p.category) query.category = p.category;
-    if (p.topic) query.topic = p.topic;
-    if (p.q) {
-      const rx = new RegExp(p.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      query.$or = [{ 'title.en': rx }, { 'title.hi': rx }, { topic: rx }, { keyFacts: rx }];
+  /** Selection from query/body → normalised selection, or 400 BAD_QUERY with the reason. */
+  const selectionOf = (input) => {
+    try {
+      return parseSelection(input);
+    } catch (err) {
+      if (err.code === 'BAD_QUERY') throw httpError(400, err.message, 'BAD_QUERY');
+      if (err.code === 'UNKNOWN_EXAM') throw httpError(400, 'Unknown exam', 'UNKNOWN_EXAM');
+      throw err;
     }
+  };
+
+  // Default: the six-month window. Also: year+month (+week 1–5), months=YYYY-MM,…, from/to (YYYY-MM-DD).
+  api.get('/current-affairs', requireAuth, async (req, res) => {
+    const p = ListQuery.parse({ language: req.query.language, page: req.query.page, pageSize: req.query.pageSize });
+    const query = selectionQuery(selectionOf(req.query), now());
     const [items, total] = await Promise.all([
       store.list(query, { skip: (p.page - 1) * p.pageSize, limit: p.pageSize }),
       store.count(query),
     ]);
     res.json({ items: items.map((d) => publicItem(d, p.language)), total, page: p.page, pageSize: p.pageSize });
+  });
+
+  // What a selection contains: verified-record count, topics and categories with counts.
+  // (Ignores `topic` for the topic list so the student can switch topics.)
+  api.get('/current-affairs/selection', requireAuth, async (req, res) => {
+    const sel = selectionOf(req.query);
+    const t = now();
+    const [total, topics, categories] = await Promise.all([
+      store.count(selectionQuery(sel, t)),
+      store.facet(selectionQuery({ ...sel, topic: null }, t), 'topic'),
+      store.facet(selectionQuery({ ...sel, category: null, topic: null }, t), 'category'),
+    ]);
+    res.json({ selection: publicSelection(sel, t), total, topics, categories });
   });
 
   // ── Admin ingestion and fact verification ──

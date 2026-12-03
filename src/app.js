@@ -25,6 +25,7 @@ import { registerNotesStream } from './services/notesStream.js';
 import { registerMockRoutes } from './services/mockTests.js';
 import { registerRevisionRoutes } from './services/revisionRoutes.js';
 import { registerCurrentAffairsRoutes } from './services/currentAffairs.js';
+import { registerCaLearningRoutes } from './services/caLearning.js';
 import { registerSyllabusAuditRoutes } from './services/syllabusAudit.js';
 import { buildExamTree, walkTree } from './services/syllabusTree.js';
 import { findManifest, manifestReport } from './data/manifests/index.js';
@@ -102,6 +103,11 @@ export function createApp({
   // Current Affairs (services/currentAffairs.js); caNow = test clock.
   currentAffairs = null,
   caNow = undefined,
+  // Current Affairs learning (services/caLearning.js): shared content store + AI generator;
+  // caLearnOptions = test knobs ({ waitMs, pollMs }).
+  caContent = null,
+  caGenerator = null,
+  caLearnOptions = {},
   logRequests = false,
 }) {
   const app = express();
@@ -1441,6 +1447,13 @@ export function createApp({
   // Admin Syllabus Audit (read-only; never part of the student syllabus).
   registerSyllabusAuditRoutes(api, { requireAuth, httpError, isAdmin });
   if (currentAffairs) registerCurrentAffairsRoutes(api, { requireAuth, httpError, isAdmin, store: currentAffairs, ...(caNow ? { now: caNow } : {}) });
+  if (currentAffairs && caContent && caGenerator) {
+    registerCaLearningRoutes(api, {
+      requireAuth, httpError, isAdmin, findExam, records: currentAffairs, content: caContent, generator: caGenerator,
+      notes, notesQuota, practice, library, subscription, seenBy: (userId) => bank.seenBy(userId),
+      toPublicNote, toPublicSession, aiErrorInfo, config, ...(caNow ? { now: caNow } : {}), ...caLearnOptions,
+    });
+  }
   const draftsFor = (req) =>
     isAdmin(req.user) && (req.query?.preview === '1' || Boolean(config.notes?.showDraftOutlines));
 
