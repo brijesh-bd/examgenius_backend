@@ -52,3 +52,19 @@ test('added units are never official; official headings stay official', () => {
   }
   assert.equal(lib('ssc_quant').status('ssc_cgl', 'sq.arithmetic.time_distance'), 'official');
 });
+
+test('IT: every spec subject exists; professional IT keeps its old ids; CN unchanged', async () => {
+  const { PROFESSIONAL_IT } = await import('../src/data/syllabusTrees/professionalIt.js');
+  const { TreeSyllabus } = await import('../src/data/syllabusTrees/engine.js');
+  const pk = lib('professional_it');
+  const base = new TreeSyllabus({ syllabusId: 'x', prefix: 'pk', subjectId: 'professional_it', text: PROFESSIONAL_IT, mapping: {} });
+  for (const id of base.nodes.keys()) assert.ok(pk.getNode(id) && !pk.getNode(id).added, id);
+  for (const id of ['computer_networks', 'operating_systems', 'dbms', 'data_structures', 'algorithms']) assert.ok(lib(id), id);
+  for (const ch of ['coa', 'software_engineering', 'java_oop', 'cyber_security', 'web_technologies', 'cloud_computing']) {
+    assert.ok(pk.getNode(`pk.${ch}`), ch);
+    assert.ok(pk.leafIds('ibps_so_it', `pk.${ch}`).length >= 7, `${ch} has depth`);
+  }
+  assert.equal(lib('computer_networks').nodes.size, 397);
+  assert.equal(pk.status('ibps_so_it', 'pk.cloud_computing.cloud_security'), 'supplementary');
+  assert.equal(pk.status('ibps_rrb_so_it', 'pk.cloud_computing.cloud_security'), 'draft');
+});

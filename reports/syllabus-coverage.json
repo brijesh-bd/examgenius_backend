@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-03T06:46:38.624Z",
+  "generatedAt": "2026-12-03T06:48:32.833Z",
   "coverage": [
     {
       "examId": "rrb_ntpc",
@@ -1202,14 +1202,14 @@
         {
           "subjectId": "professional_it",
           "chapters": 28,
-          "topics": 79,
+          "topics": 88,
           "subtopics": 5,
-          "concepts": 261,
+          "concepts": 288,
           "status": {
             "official": 0,
             "supplementary": 0,
             "unverified": 0,
-            "draft": 373
+            "draft": 409
           }
         },
         {
@@ -1325,12 +1325,12 @@
         {
           "subjectId": "professional_it",
           "chapters": 28,
-          "topics": 79,
+          "topics": 88,
           "subtopics": 5,
-          "concepts": 261,
+          "concepts": 288,
           "status": {
             "official": 0,
-            "supplementary": 373,
+            "supplementary": 409,
             "unverified": 0,
             "draft": 0
           }

@@ -307,3 +307,50 @@ export const ENGLISH_ADDITIONS = {
   'comprehension.cloze': `M cloze_grammar | Grammar-based Cloze | व्याकरण आधारित क्लोज़
 M cloze_vocabulary | Vocabulary-based Cloze | शब्दावली आधारित क्लोज़`,
 };
+
+// ───────────────────────── Professional IT (IBPS SO IT) ─────────────────────────
+// Thin chapters deepened (new topics, ids unchanged). Status follows the
+// existing mapping: supplementary (ibps_spl_xv) for IBPS SO IT, draft for
+// IBPS RRB SO IT. Computer Networks and basic networking are NOT touched.
+export const PROFESSIONAL_IT_ADDITIONS = {
+  cloud_computing: `
+T cloud_architecture | Cloud Architecture and Features | क्लाउड आर्किटेक्चर और विशेषताएँ
+M characteristics | Essential Characteristics (NIST) | आवश्यक विशेषताएँ (NIST)
+M elasticity_scaling | Elasticity, Scaling and Load Balancing | लोच, स्केलिंग और लोड संतुलन
+M serverless | Serverless and Microservices | सर्वरलेस और माइक्रोसर्विसेज़
+T cloud_security | Cloud Security and Governance | क्लाउड सुरक्षा और शासन
+M shared_responsibility | Shared Responsibility Model | साझा उत्तरदायित्व मॉडल
+M data_localisation | Data Localisation and Bank Cloud Guidelines | डेटा स्थानीयकरण और बैंक क्लाउड दिशानिर्देश
+M cloud_iam | Identity and Access Management in Cloud | क्लाउड में पहचान और पहुँच प्रबंधन
+T cloud_storage | Cloud Storage and Services | क्लाउड स्टोरेज और सेवाएँ
+M storage_types | Object, Block and File Storage | ऑब्जेक्ट, ब्लॉक और फ़ाइल स्टोरेज
+M cloud_providers | Major Cloud Platforms and Services | प्रमुख क्लाउड प्लेटफ़ॉर्म और सेवाएँ`,
+  web_technologies: `
+T web_security | Web Security | वेब सुरक्षा
+M https_tls | HTTPS, TLS and Certificates | HTTPS, TLS और प्रमाणपत्र
+M sessions_auth | Sessions, Tokens and Authentication | सत्र, टोकन और प्रमाणीकरण
+M cors_csp | Same-origin Policy, CORS and CSP | समान-मूल नीति, CORS और CSP
+T web_architecture | Web Application Architecture | वेब अनुप्रयोग आर्किटेक्चर
+M client_server_mvc | Client–Server and MVC | क्लाइंट–सर्वर और MVC
+M ajax_spa | AJAX and Single-page Applications | AJAX और सिंगल-पेज अनुप्रयोग
+M web_performance | Caching, CDN and Performance | कैशिंग, CDN और प्रदर्शन`,
+  software_engineering: `
+T quality_process | Software Quality and Process | सॉफ़्टवेयर गुणवत्ता और प्रक्रिया
+M cmmi_iso | CMMI and ISO 9001 | CMMI और ISO 9001
+M reliability_metrics | Reliability and Quality Metrics | विश्वसनीयता और गुणवत्ता मापदंड
+M risk_management | Risk Management | जोखिम प्रबंधन
+T design_concepts | Design Concepts | डिज़ाइन अवधारणाएँ
+M design_patterns | Design Patterns (Basic) | डिज़ाइन पैटर्न (मूल)
+M architecture_styles | Architectural Styles | आर्किटेक्चरल शैलियाँ
+M version_control | Version Control and CI/CD | संस्करण नियंत्रण और CI/CD`,
+  cyber_security: `
+T defence_controls | Security Controls | सुरक्षा नियंत्रण
+M firewalls_ids | Firewalls, IDS and IPS | फ़ायरवॉल, IDS और IPS
+M authentication | Multi-factor Authentication | बहु-कारक प्रमाणीकरण
+M endpoint_security | Endpoint Security and Patching | एंडपॉइंट सुरक्षा और पैचिंग
+M vapt | Vulnerability Assessment and Penetration Testing | भेद्यता आकलन और प्रवेशन परीक्षण
+T security_operations | Security Operations | सुरक्षा संचालन
+M soc_siem | SOC and SIEM | SOC और SIEM
+M forensics | Digital Forensics Basics | डिजिटल फ़ोरेंसिक की मूल बातें
+M data_protection | Data Protection and DPDP Act | डेटा संरक्षण और DPDP अधिनियम`,
+};

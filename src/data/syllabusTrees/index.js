@@ -3,7 +3,7 @@ import { TreeSyllabus } from './engine.js';
 import { EXAM_SYLLABUS, SUBJECT_NAMES, TREE_SOURCES } from './exams.js';
 import { REASONING } from './reasoning.js';
 import { GENERAL_AWARENESS } from './generalAwareness.js';
-import { ENGLISH_ADDITIONS, SSC_QUANT_ADDITIONS, SSC_REASONING_ADDITIONS } from './coreAdditions.js';
+import { ENGLISH_ADDITIONS, PROFESSIONAL_IT_ADDITIONS, SSC_QUANT_ADDITIONS, SSC_REASONING_ADDITIONS } from './coreAdditions.js';
 import { GA_ADDITIONS, GA_RETIRED, GA_STATUS_CAP, staticGkScope } from './generalAwarenessAdditions.js';
 import { GENERAL_SCIENCE } from './generalScience.js';
 import { SM_LOGICAL, SM_MENTAL, SM_SCIENCE_MATH } from './stationMaster.js';
@@ -166,7 +166,8 @@ export const SYLLABI = [
   make('bank_hindi', 'hl', 'hindi', BANK_HINDI, [BANK]),
   make('bank_awareness', 'ba', 'banking_awareness', BANK_AWARENESS, [BANK]),
   make('bank_computer', 'bc', 'computer', BANK_COMPUTER, [BANK]),
-  make('professional_it', 'pk', 'professional_it', PROFESSIONAL_IT, [BANK]),
+  // Stage 7: thin chapters (cloud, web, SE, cyber) deepened in place; CN chapter untouched.
+  make('professional_it', 'pk', 'professional_it', PROFESSIONAL_IT, [BANK], PROFESSIONAL_IT_ADDITIONS),
   // Dedicated subject (2026-12-02) with its own syllabus version; replaces
   // pk.computer_networks in IBPS SO IT navigation (old ids still resolve).
   Object.assign(make('computer_networks', 'cn', 'computer_networks', COMPUTER_NETWORKS, [BANK]), { version: 1 }),
