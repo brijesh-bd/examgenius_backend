@@ -57,7 +57,24 @@ export class GeminiJsonClient {
    * Tries each model in order (one retry for transient errors per model).
    * Resolves to { json, model, usage, fallbackFrom } or throws the last error.
    */
-  async generate({ models, label, systemPrompt, prompt, schema, temperature = 0.4, maxOutputTokens, validate }) {
+  async generate({ overloadWaitsMs = [], ...args }) {
+    // `overloadWaitsMs` (opt-in): when EVERY model failed only because it was
+    // overloaded / unavailable (503, timeouts), wait and try the whole list
+    // again — Gemini overload usually clears within seconds. Quota, bad
+    // requests and invalid output are never retried this way.
+    for (let round = 0; ; round++) {
+      try {
+        return await this.#generateOnce(args);
+      } catch (err) {
+        const busy = err?.transient && !err?.quotaExhausted && !err?.permanent && !(err instanceof GenerationError);
+        if (!busy || round >= overloadWaitsMs.length) throw err;
+        this.log.warn?.(`[${args.label}] all models busy — waiting ${overloadWaitsMs[round]}ms, then trying again (round ${round + 2})`);
+        await this.sleep(overloadWaitsMs[round]);
+      }
+    }
+  }
+
+  async #generateOnce({ models, label, systemPrompt, prompt, schema, temperature = 0.4, maxOutputTokens, validate }) {
     let lastError = null;
     const failed = [];
     for (const model of orderByQuota(models)) {

@@ -598,14 +598,19 @@ export function createRevisionGenerator(aiConfig, { fetchImpl = fetch, log = con
       },
     };
   }
-  // Long, careful output: the notes models (no Flash-Lite), as for study notes.
-  const models = aiConfig.notesModels?.length ? aiConfig.notesModels : aiConfig.geminiModels ?? [];
+  // The notes models first (best quality); then the other CONFIGURED models
+  // (GEMINI_MODELS) as a last resort when those are overloaded — revision is
+  // short and strictly validated (checkRevision), so a lighter model is safe.
+  const models = [...new Set([...(aiConfig.notesModels ?? []), ...(aiConfig.geminiModels ?? [])])];
   const client = new GeminiJsonClient({ apiKey: aiConfig.geminiApiKey, timeoutMs: Math.max(aiConfig.timeoutMs ?? 0, 180_000), fetchImpl, log });
+  // Every model overloaded (503): wait and try the whole list again, twice.
+  const overloadWaitsMs = aiConfig.revisionOverloadWaitsMs ?? [5000, 12000];
   return {
     async generate(request) {
       let checked;
       const { model } = await client.generate({
         models,
+        overloadWaitsMs,
         label: 'quick-revision',
         systemPrompt: SYSTEM_PROMPT,
         prompt: buildRevisionPrompt(request),
