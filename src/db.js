@@ -56,6 +56,8 @@ export async function connectDb({ uri, db: dbName }) {
     poolConfig: db.collection('pool_config'),
     // Per student × canonical question: attempts, last status, bookmark (services/learnPractice.js).
     userQuestionHistory: db.collection('user_question_history'),
+    // Role / account-status changes by admins (services/adminAccess.js). Never deleted.
+    adminAudit: db.collection('admin_audit'),
   };
 
   await Promise.all([
@@ -76,6 +78,9 @@ export async function connectDb({ uri, db: dbName }) {
     collections.questionBank.createIndex({ status: 1, reportCount: -1, createdAt: -1 }),
     collections.questionBank.createIndex({ language: 1, textKey: 1 }),
     collections.userQuestionHistory.createIndex({ userId: 1, examId: 1, lastStatus: 1 }),
+    collections.adminAudit.createIndex({ at: -1 }),
+    collections.adminAudit.createIndex({ targetId: 1, at: -1 }),
+    collections.users.createIndex({ role: 1 }),
     collections.userQuestionHistory.createIndex({ userId: 1, examId: 1, bookmarked: 1 }),
     collections.userQuestionHistory.createIndex({ userId: 1, examId: 1, topicId: 1 }),
     collections.userQuestionHistory.createIndex({ userId: 1, bankId: 1 }),

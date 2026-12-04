@@ -66,6 +66,7 @@ const app = createApp({
   caContent: new CaContentStore(db),
   caGenerator: createCaGenerator(config.ai),
   mockAnalyzer: createMockAnalyzer(config.ai),
+  adminDb: db,
   revisionGenerator: createRevisionGenerator(config.ai),
   logRequests: true,
 });

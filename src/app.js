@@ -28,6 +28,7 @@ import { registerRevisionRoutes } from './services/revisionRoutes.js';
 import { registerCurrentAffairsRoutes } from './services/currentAffairs.js';
 import { registerCaLearningRoutes } from './services/caLearning.js';
 import { registerSyllabusAuditRoutes } from './services/syllabusAudit.js';
+import { accessFields, accessOf, registerAdminRoutes } from './services/adminAccess.js';
 import { buildExamTree, walkTree } from './services/syllabusTree.js';
 import { findManifest, manifestReport } from './data/manifests/index.js';
 import { MODE_GUIDE, blocksFor, templateFor } from './data/contentTemplates.js';
@@ -112,6 +113,8 @@ export function createApp({
   // Full-length mock tests: clock (tests override) and optional AI analysis writer.
   mockNow = () => new Date(),
   mockAnalyzer = null,
+  // Collections map from connectDb: enables the admin console API (services/adminAccess.js).
+  adminDb = null,
   logRequests = false,
 }) {
   const app = express();
@@ -146,6 +149,9 @@ export function createApp({
   const issueToken = (user) =>
     jwt.sign({ sub: user._id }, config.jwtSecret, { expiresIn: config.jwtExpiresIn });
 
+  // Role fields are computed here from the stored account; the app never sets them.
+  const publicUser = (u) => ({ ...toPublicUser(u), ...accessFields(u, new Set(config.adminUserIds ?? [])) });
+
   api.post('/auth/register', authLimiter, async (req, res) => {
     const body = RegisterBody.parse(req.body);
     if (!findExam(body.targetExamId)) throw httpError(400, 'Unknown targetExamId');
@@ -162,7 +168,7 @@ export function createApp({
       targetExamId: body.targetExamId,
       passwordHash: await bcrypt.hash(body.password, 10),
     });
-    res.status(201).json({ token: issueToken(user), user: toPublicUser(user) });
+    res.status(201).json({ token: issueToken(user), user: publicUser(user) });
   });
 
   api.post('/auth/login', authLimiter, async (req, res) => {
@@ -170,7 +176,9 @@ export function createApp({
     const user = await users.findByIdentifier(body.identifier ?? body.mobile);
     const ok = user && (await bcrypt.compare(body.password, user.passwordHash));
     if (!ok) throw httpError(401, 'Invalid email/mobile or password');
-    res.json({ token: issueToken(user), user: toPublicUser(user) });
+    if (user.status === 'suspended') throw httpError(403, 'This account is suspended. Contact support.', 'ACCOUNT_SUSPENDED');
+    users.col?.updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date() } }).catch(() => {});
+    res.json({ token: issueToken(user), user: publicUser(user) });
   });
 
   // No email/SMS provider is configured yet: always answer the same way so the
@@ -194,11 +202,12 @@ export function createApp({
       req.user = null;
     }
     if (!req.user) throw httpError(401, 'Please log in again');
+    if (req.user.status === 'suspended') throw httpError(403, 'This account is suspended. Contact support.', 'ACCOUNT_SUSPENDED');
     next();
   };
 
   // isAdmin also covers config.adminUserIds (the app shows admin tools from it).
-  api.get('/auth/me', requireAuth, (req, res) => res.json({ user: { ...toPublicUser(req.user), isAdmin: isAdmin(req.user) } }));
+  api.get('/auth/me', requireAuth, (req, res) => res.json({ user: publicUser(req.user) }));
 
   api.patch('/auth/me', requireAuth, async (req, res) => {
     const body = z
@@ -214,7 +223,7 @@ export function createApp({
       user = await users.update(user._id, { targetExamId: body.targetExamId });
     }
     if (body.tzOffsetMinutes != null) user = await subscription.setTimezone(user, body.tzOffsetMinutes);
-    res.json({ user: toPublicUser(user) });
+    res.json({ user: publicUser(user) });
   });
 
   // ── Exams & syllabus ──────────────────────────────────────────────────────
@@ -1444,8 +1453,10 @@ export function createApp({
   // Admins: ADMIN_USER_IDS or role 'admin' on the user. Drafts (outlines and
   // draft nodes) are shown ONLY to admins, with ?preview=1 (or, in
   // development, NOTES_SHOW_DRAFT_OUTLINES=true). Students never see them.
+  // Roles (services/adminAccess.js): super_admin | admin (assigned permissions) | user.
   const adminIds = new Set(config.adminUserIds ?? []);
-  const isAdmin = (user) => user?.role === 'admin' || adminIds.has(user?._id);
+  const isAdmin = (user) => accessOf(user, adminIds).role !== 'user';
+  if (adminDb) registerAdminRoutes(api, { requireAuth, httpError, db: adminDb, adminIds });
 
   // Universal mock tests + shared-bank moderation (src/services/mockTests.js).
   if (questionReports) {
