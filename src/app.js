@@ -1029,6 +1029,14 @@ export function createApp({
   api.post('/library/sets/:id/start', requireAuth, async (req, res) => {
     const set = await library.findSet(req.user._id, req.params.id);
     if (!set) throw httpError(404, 'Practice set not found');
+    // A retake of a Mock Paper Bank paper is a new attempt: only while the
+    // paper is still published (unpublished / replaced papers take no new starts).
+    if (set.kind === 'mock' && set.mock?.paperId) {
+      const paper = paperBank ? await paperBank.get(set.mock.paperId) : null;
+      if (paper?.status !== 'published') {
+        throw httpError(409, 'This mock test is not available any more.', 'PAPER_UNAVAILABLE');
+      }
+    }
     const session = await practice.createSession({
       setId: set._id,
       userId: req.user._id,

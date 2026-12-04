@@ -28,11 +28,14 @@ import { PaperBank, createPaperTopUp } from './services/paperBank.js';
 import { examsForTopic } from './services/bankPools.js';
 import { BANK_SCHEMES, SSC_SCHEMES } from './data/syllabusTrees/index.js';
 
+// Never print database credentials (mongodb+srv://user:password@host).
+const safeUri = (uri) => String(uri).replace(/\/\/[^@/]*@/, '//***@');
+
 let db;
 try {
   db = await connectDb(config.mongo);
 } catch (err) {
-  console.error(`Could not connect to MongoDB at ${config.mongo.uri}: ${err.message}`);
+  console.error(`Could not connect to MongoDB at ${safeUri(config.mongo.uri)}: ${err.message}`);
   console.error('Start MongoDB (Windows: services.msc → "MongoDB Server" → Start) and try again.');
   process.exit(1);
 }
@@ -95,7 +98,7 @@ const server = app.listen(config.port, '0.0.0.0', () => {
       ? `LIVE AI (Gemini: ${config.ai.geminiModels.join(' → ')}${config.ai.fallbackToSamples ? ', samples if busy' : ''})`
       : 'PREVIEW (sample questions; set GEMINI_API_KEY for live AI)';
   console.log(`ExamGenius API on http://localhost:${config.port}/api/v1`);
-  console.log(`MongoDB: ${config.mongo.uri}/${config.mongo.db}`);
+  console.log(`MongoDB: ${safeUri(config.mongo.uri)}/${config.mongo.db}`);
   console.log(`AI: ${mode}`);
   if (aiMode() === 'live') console.log(`AI Study Notes models: ${config.ai.notesModels.join(' → ')}`);
 });

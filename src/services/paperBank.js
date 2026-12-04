@@ -251,12 +251,45 @@ export class PaperBank {
     return next;
   }
 
-  /** AI questions written by paper jobs this calendar month (UTC). */
-  async aiUsedThisMonth() {
+  /** Budget counter document of the current calendar month (UTC). */
+  #budgetKey() {
     const n = this.now();
-    const since = new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), 1));
-    const [r] = await this.jobs.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: null, n: { $sum: '$aiQuestions' } } }]).toArray();
-    return r?.n ?? 0;
+    return `ai:${n.getUTCFullYear()}-${String(n.getUTCMonth() + 1).padStart(2, '0')}`;
+  }
+
+  /** AI questions written by paper jobs this calendar month (the budget counter). */
+  async aiUsedThisMonth() {
+    return (await this.config.findOne({ _id: this.#budgetKey() }))?.used ?? 0;
+  }
+
+  /**
+   * Atomically reserves up to [want] AI questions from this month's budget
+   * (one pipeline update on one document, so parallel jobs on any number of
+   * servers can never exceed it). Returns { key, granted }; unused questions
+   * are given back with #releaseAi.
+   */
+  async #reserveAi(want) {
+    const key = this.#budgetKey();
+    if (want <= 0) return { key, granted: 0 };
+    const budget = (await this.globalConfig()).monthlyAiQuestionBudget;
+    try {
+      await this.config.updateOne({ _id: key }, { $setOnInsert: { used: 0 } }, { upsert: true });
+    } catch (err) {
+      if (err?.code !== 11000) throw err; // created by a parallel job
+    }
+    const doc = await this.config.findOneAndUpdate(
+      { _id: key },
+      [
+        { $set: { granted: { $max: [0, { $min: [want, { $subtract: [budget, '$used'] }] }] } } },
+        { $set: { used: { $add: ['$used', '$granted'] }, updatedAt: this.now() } },
+      ],
+      { returnDocument: 'after' },
+    );
+    return { key, granted: doc?.granted ?? 0 };
+  }
+
+  async #releaseAi(key, n) {
+    if (n > 0) await this.config.updateOne({ _id: key }, { $inc: { used: -n } });
   }
 
   /** Every verified pattern × language with its settings and inventory. */
@@ -313,15 +346,16 @@ export class PaperBank {
   /**
    * Picks approved questions section by section (preferring questions not in
    * other live papers of this scope); tops the bank up with AI only for a
-   * short section and only within [aiAllowance]. Throws INSUFFICIENT_QUESTIONS.
+   * short section, when [allowAi], within the monthly budget (reserved
+   * atomically before the AI call). Throws INSUFFICIENT_QUESTIONS.
    */
-  async assemble({ exam, pattern, language, mix, aiAllowance = 0, aiCounter = { n: 0 } }) {
+  async assemble({ exam, pattern, language, mix, allowAi = false, aiCounter = { n: 0 } }) {
     const subjects = mockSubjects(exam);
     const live = await this.#liveIn(scopeOf(pattern.id, language));
     const usedElsewhere = [...new Set(live.flatMap((p) => p.questions.map((q) => q.bankId)))];
     const questions = [];
     const aiIds = new Set();
-    let aiLeft = aiAllowance;
+    const aiStart = aiCounter.n;
     const short = [];
 
     for (const sec of pattern.sections) {
@@ -340,13 +374,26 @@ export class PaperBank {
         return picked;
       };
       let picked = await pickSection();
-      if (picked.length < sec.questions && aiLeft > 0 && this.topUp) {
-        const want = Math.min(aiLeft, sec.questions - picked.length + Math.ceil((sec.questions - picked.length) * 0.25));
-        const added = await this.topUp({ exam, subject, language, count: want });
-        aiLeft -= added.length;
-        aiCounter.n += added.length; // counted against the budget even if the paper later fails
-        for (const id of added) aiIds.add(id);
-        picked = await pickSection();
+      if (picked.length < sec.questions && allowAi && this.topUp) {
+        const missing = sec.questions - picked.length;
+        // A little extra: some AI questions fail the quality checks and stay pending.
+        const { key, granted } = await this.#reserveAi(missing + Math.ceil(missing * 0.25));
+        if (granted > 0) {
+          let added = [];
+          try {
+            added = await this.topUp({ exam, subject, language, count: granted });
+          } catch (err) {
+            // Questions already stored before the failure stay counted.
+            const stored = err?.addedIds?.length ?? 0;
+            aiCounter.n += stored;
+            await this.#releaseAi(key, granted - stored);
+            throw err;
+          }
+          await this.#releaseAi(key, granted - added.length);
+          aiCounter.n += added.length; // counted even if the paper later fails
+          for (const id of added) aiIds.add(id);
+          picked = await pickSection();
+        }
       }
       if (picked.length < sec.questions) short.push({ section: sec.name, subjectId: sec.subjectId, needed: sec.questions, available: picked.length });
       questions.push(
@@ -362,7 +409,7 @@ export class PaperBank {
         })),
       );
     }
-    const aiUsed = aiAllowance - aiLeft;
+    const aiUsed = aiCounter.n - aiStart;
     if (short.length) throw new PaperError('INSUFFICIENT_QUESTIONS', `Not enough approved questions for ${short.map((s) => s.section).join(', ')}.`, { sections: short, aiQuestions: aiUsed });
     return { questions, aiQuestions: aiUsed };
   }
@@ -376,14 +423,14 @@ export class PaperBank {
    * Builds, validates and stores ONE paper. Status: failed (errors) or
    * pending_review; auto-published only under every condition in the header.
    */
-  async generatePaper({ patternId, language, jobId = null, trigger = 'manual', aiAllowance = 0, aiCounter = { n: 0 }, actorId = 'system' }) {
+  async generatePaper({ patternId, language, jobId = null, trigger = 'manual', allowAi = false, aiCounter = { n: 0 }, actorId = 'system' }) {
     const { exam, pattern } = resolvePattern(patternId);
     if (!exam || !pattern) throw new PaperError('NO_PATTERN', 'Unknown exam pattern.');
     if (!pattern.available) throw new PaperError('PATTERN_UNAVAILABLE', `Pattern is not verified for full-length tests (${pattern.unavailableReason}).`);
     if (!pattern.languages.includes(language)) throw new PaperError('LANGUAGE_UNSUPPORTED', `This exam pattern has no ${language} paper.`);
     const scope = scopeOf(pattern.id, language);
     const cfg = await this.scopeConfig(scope);
-    const { questions, aiQuestions } = await this.assemble({ exam, pattern, language, mix: cfg.difficultyMix, aiAllowance, aiCounter });
+    const { questions, aiQuestions } = await this.assemble({ exam, pattern, language, mix: cfg.difficultyMix, allowAi, aiCounter });
     const number = await this.#nextNumber(scope);
     const now = this.now();
     const paper = {
@@ -516,7 +563,7 @@ export class PaperBank {
     const inPaper = p.questions.map((q) => q.bankId);
     let next;
     if (bankId) {
-      const d = await this.bankCol.findOne({ _id: bankId, status: 'approved', language: p.language, topicId: { $in: topicIds } });
+      const d = await this.bankCol.findOne({ _id: bankId, status: 'approved', language: p.language, topicId: { $in: topicIds }, examIds: p.examId });
       if (!d) throw new PaperError('BAD_REPLACEMENT', 'That question is not an approved question of this section and language.');
       if (inPaper.includes(bankId)) throw new PaperError('BAD_REPLACEMENT', 'That question is already in the paper.');
       next = { bankId: d._id, topicId: d.topicId, subjectId: d.subjectId ?? null, nodeId: d.nodeId ?? null, difficulty: d.difficulty, question: d.question, options: d.options, correctIndex: d.correctIndex, explanation: d.explanation, formula: d.formula, steps: d.steps, concept: d.concept, tip: d.tip, wrongReasons: d.wrongReasons };
@@ -635,9 +682,7 @@ export class PaperBank {
     try {
       for (let i = done; i < job.requested; i++) {
         counter = { n: 0 };
-        const budgetLeft = Math.max(0, g.monthlyAiQuestionBudget - (await this.aiUsedThisMonth()));
-        const allowance = cfg.allowAiTopUp ? budgetLeft : 0;
-        const paper = await this.generatePaper({ patternId: job.patternId, language: job.language, jobId: job._id, trigger: job.trigger, aiAllowance: allowance, aiCounter: counter, actorId: job.requestedBy });
+        const paper = await this.generatePaper({ patternId: job.patternId, language: job.language, jobId: job._id, trigger: job.trigger, allowAi: cfg.allowAiTopUp, aiCounter: counter, actorId: job.requestedBy });
         await this.jobs.updateOne(
           { _id: job._id },
           {
@@ -697,7 +742,7 @@ export class PaperBank {
    */
   async replenish() {
     const queued = [];
-    const cfgs = await this.config.find({ _id: { $not: /^(global|seq:)/ }, replenishEnabled: true }).toArray();
+    const cfgs = await this.config.find({ _id: { $not: /^(global|seq:|ai:)/ }, replenishEnabled: true }).toArray();
     for (const c of cfgs) {
       const scope = c._id;
       const cfg = { ...DEFAULT_SCOPE_CONFIG, ...c };
@@ -774,22 +819,27 @@ export function createPaperTopUp({ questionGenerator, bank, pools = null, examsO
     const ids = [];
     const topics = subject.topics;
     const scheme = schemeOf(exam.id);
-    for (const [level, n] of splitByMix(count, mix)) {
-      for (let left = n; left > 0; left -= maxPerCall) {
-        const generated = await questionGenerator.generate({
-          exam: scheme ? { ...exam, scheme } : exam,
-          stage: null,
-          topics,
-          difficulty: level,
-          count: Math.min(left, maxPerCall),
-          language,
-        });
-        if (generated.isPreview || !generated.questions?.length) return ids;
-        const stored = await bank.add(generated.questions, {
-          examId: exam.id, language, model: generated.model ?? null, pools, examsOf, subjectOf: () => subject.id,
-        });
-        ids.push(...stored.map((q) => q.bankId));
+    try {
+      for (const [level, n] of splitByMix(count, mix)) {
+        for (let left = n; left > 0; left -= maxPerCall) {
+          const generated = await questionGenerator.generate({
+            exam: scheme ? { ...exam, scheme } : exam,
+            stage: null,
+            topics,
+            difficulty: level,
+            count: Math.min(left, maxPerCall),
+            language,
+          });
+          if (generated.isPreview || !generated.questions?.length) return ids;
+          const stored = await bank.add(generated.questions, {
+            examId: exam.id, language, model: generated.model ?? null, pools, examsOf, subjectOf: () => subject.id,
+          });
+          ids.push(...stored.map((q) => q.bankId));
+        }
       }
+    } catch (err) {
+      // Questions stored before the failure still count against the budget.
+      throw Object.assign(err instanceof Error ? err : new Error(String(err)), { addedIds: ids });
     }
     return ids;
   };
