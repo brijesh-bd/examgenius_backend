@@ -29,6 +29,7 @@ import { registerCurrentAffairsRoutes } from './services/currentAffairs.js';
 import { registerCaLearningRoutes } from './services/caLearning.js';
 import { registerSyllabusAuditRoutes } from './services/syllabusAudit.js';
 import { accessFields, accessOf, registerAdminRoutes } from './services/adminAccess.js';
+import { registerPaperRoutes } from './services/paperRoutes.js';
 import { buildExamTree, walkTree } from './services/syllabusTree.js';
 import { findManifest, manifestReport } from './data/manifests/index.js';
 import { MODE_GUIDE, blocksFor, templateFor } from './data/contentTemplates.js';
@@ -115,6 +116,8 @@ export function createApp({
   mockAnalyzer = null,
   // Collections map from connectDb: enables the admin console API (services/adminAccess.js).
   adminDb = null,
+  // Mock Paper Bank (services/paperBank.js); needs adminDb for its admin API.
+  paperBank = null,
   logRequests = false,
 }) {
   const app = express();
@@ -1457,13 +1460,14 @@ export function createApp({
   const adminIds = new Set(config.adminUserIds ?? []);
   const isAdmin = (user) => accessOf(user, adminIds).role !== 'user';
   if (adminDb) registerAdminRoutes(api, { requireAuth, httpError, db: adminDb, adminIds });
+  if (adminDb && paperBank) registerPaperRoutes(api, { requireAuth, httpError, adminIds, papers: paperBank, sessions: adminDb.sessions, results: adminDb.results });
 
   // Universal mock tests + shared-bank moderation (src/services/mockTests.js).
   if (questionReports) {
     if (questionHistory) {
       registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol: bank.bank, practice, history: questionHistory, toPublicSession, weak: config.practice?.weak });
     }
-    registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports: questionReports, config, subscription, now: mockNow, analyzer: mockAnalyzer });
+    registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports: questionReports, config, subscription, now: mockNow, analyzer: mockAnalyzer, papers: paperBank });
   }
   // Quick Revision (src/services/revisionRoutes.js): shared, validated revision per chapter.
   if (revisionStore && revisionGenerator) {

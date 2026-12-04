@@ -1,0 +1,796 @@
+// Central Mock Paper Bank: reusable, versioned full-length papers.
+//
+// A paper is a FROZEN snapshot of approved shared-bank questions (with the
+// answer key) laid out exactly as a verified official pattern says. Students
+// never see a paper until an admin approved AND published it (auto-publish is
+// a separate, Super-Admin-only switch, off by default, and only for papers
+// with zero errors, zero warnings and no AI-written questions).
+//
+// Starting a published paper copies its snapshot into the student's own
+// practice session (services/mockTests.js), so every attempt, timer and
+// result is independent and historical results never change.
+//
+// Collections:
+//   mock_papers        papers (questions frozen once approved; edits = new version)
+//   mock_paper_jobs    generation jobs (Mongo-backed queue; one active job per scope)
+//   mock_paper_config  per pattern × language automation settings + 'global'
+//
+// Never calls the AI per student. AI is only used by a generation job to top
+// up the shared bank when a section is short, within a monthly budget.
+import crypto from 'node:crypto';
+
+import { findExam, getSyllabus } from './examService.js';
+import { findMockPattern, mockPatterns } from '../data/examPatterns.js';
+import { examCatalog } from '../data/examCatalog.js';
+import { qualityIssues, textKey } from './questionBank.js';
+import { checkAnswerConsistency } from './questionGenerator.js';
+
+export const PAPER_STATUSES = ['failed', 'pending_review', 'approved', 'published', 'unpublished', 'rejected'];
+/** Papers whose questions may still be edited (never after approval). */
+export const EDITABLE = ['failed', 'pending_review', 'rejected'];
+/** Papers that count as "in the pipeline" (not yet published, not dead). */
+const IN_REVIEW = ['pending_review', 'approved'];
+const LIVE = ['pending_review', 'approved', 'published'];
+
+export const DEFAULT_MIX = { easy: 0.3, medium: 0.5, hard: 0.2 };
+export const DEFAULT_SCOPE_CONFIG = {
+  replenishEnabled: false,
+  targetInventory: 10,
+  minInventory: 5,
+  batchSize: 2,
+  allowAiTopUp: true,
+  autoPublish: false,
+  difficultyMix: DEFAULT_MIX,
+};
+export const DEFAULT_GLOBAL_CONFIG = {
+  // Emergency switch: true = no paper is ever auto-published, whatever the scope says.
+  autoPublishDisabled: false,
+  monthlyAiQuestionBudget: 500,
+  maxJobAttempts: 3,
+};
+const LOCK_MS = 15 * 60_000;
+const RETRY_DELAY_MS = 5 * 60_000;
+
+export class PaperError extends Error {
+  constructor(code, message, details = null) {
+    super(message);
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export const scopeOf = (patternId, language) => `${patternId}:${language}`;
+
+/** Exam + verified pattern for a pattern id ("ssc_cgl:tier_1"). */
+export function resolvePattern(patternId) {
+  const exam = findExam(String(patternId).split(':')[0]);
+  const pattern = exam ? findMockPattern(exam, patternId) : null;
+  return { exam, pattern };
+}
+
+const mockSubjects = (exam) => new Map((getSyllabus(exam.id)?.subjects ?? []).filter((s) => !s.learningOnly).map((s) => [s.id, s]));
+
+/** Level split of [count] by a difficulty mix. */
+export function splitByMix(count, mix = DEFAULT_MIX) {
+  const easy = Math.round(count * (mix.easy ?? 0));
+  const hard = Math.round(count * (mix.hard ?? 0));
+  return [['easy', easy], ['medium', Math.max(0, count - easy - hard)], ['hard', hard]].filter(([, n]) => n > 0);
+}
+
+const issue = (code, message, extra = {}) => ({ code, message, ...extra });
+
+/**
+ * Validates a paper against its pattern and the live bank. Pure apart from
+ * the inputs: errors block approval / publication; warnings need a human
+ * look and always block auto-publish.
+ */
+export function validatePaper(paper, { pattern, subjects, bankState = new Map(), otherPapers = [], mix = DEFAULT_MIX }) {
+  const errors = [];
+  const warnings = [];
+  const qs = paper.questions ?? [];
+
+  if (!pattern) {
+    errors.push(issue('PATTERN_MISSING', 'The exam pattern for this paper no longer exists.'));
+    return { passed: false, errors, warnings, checkedAt: new Date(), stats: {} };
+  }
+  if (!pattern.available) errors.push(issue('PATTERN_UNAVAILABLE', `The pattern is not verified for full-length tests (${pattern.unavailableReason}).`));
+  if (paper.patternVersion !== pattern.version) errors.push(issue('PATTERN_VERSION_CHANGED', `Paper uses pattern v${paper.patternVersion}; current is v${pattern.version}. Create a new version.`));
+  if (qs.length !== pattern.totalQuestions) errors.push(issue('COUNT_MISMATCH', `${qs.length} questions; the pattern needs ${pattern.totalQuestions}.`));
+  if (paper.durationMinutes !== pattern.durationMinutes) errors.push(issue('DURATION_MISMATCH', `Duration ${paper.durationMinutes} min; the pattern says ${pattern.durationMinutes}.`));
+
+  // Sections: right count, in pattern order, right subject and marking.
+  let i = 0;
+  for (const sec of pattern.sections) {
+    const subject = subjects.get(sec.subjectId);
+    const topicIds = new Set(subject?.topics.map((t) => t.id) ?? []);
+    const slice = qs.slice(i, i + sec.questions);
+    const inSection = slice.filter((q) => q.section === sec.name).length;
+    if (inSection !== sec.questions) errors.push(issue('SECTION_MISMATCH', `Section "${sec.name}": ${inSection} of ${sec.questions} questions in place.`, { section: sec.name }));
+    slice.forEach((q, k) => {
+      const index = i + k;
+      if (q.subjectId !== sec.subjectId) errors.push(issue('SUBJECT_MISMATCH', `Q${index + 1} is not from ${sec.subjectName ?? sec.subjectId}.`, { index }));
+      if (!topicIds.has(q.topicId)) errors.push(issue('TOPIC_OUT_OF_SYLLABUS', `Q${index + 1} topic "${q.topicId}" is not in the syllabus of this section.`, { index }));
+      if (q.marks !== sec.marksPerQuestion || q.negative !== sec.negativePerQuestion) errors.push(issue('MARKING_MISMATCH', `Q${index + 1} marking ${q.marks}/-${q.negative}; pattern says ${sec.marksPerQuestion}/-${sec.negativePerQuestion}.`, { index }));
+    });
+    const covered = new Set(slice.map((q) => q.topicId)).size;
+    const possible = Math.min(topicIds.size, sec.questions);
+    if (possible > 1 && covered / possible < 0.5) warnings.push(issue('LOW_TOPIC_COVERAGE', `Section "${sec.name}" covers ${covered} of ${topicIds.size} topics.`, { section: sec.name }));
+    i += sec.questions;
+  }
+
+  // Questions: structure, answer key, language, duplicates, bank status.
+  const seenIds = new Map();
+  const seenText = new Map();
+  qs.forEach((q, index) => {
+    for (const code of qualityIssues(q, paper.language)) {
+      errors.push(issue(`Q_${code.toUpperCase()}`, `Q${index + 1}: ${code.replaceAll('_', ' ')}.`, { index }));
+    }
+    if (Array.isArray(q.options) && q.options.length === 4 && Number.isInteger(q.correctIndex)) {
+      for (const p of checkAnswerConsistency(q)) errors.push(issue('ANSWER_INCONSISTENT', `Q${index + 1}: ${p}.`, { index }));
+    }
+    if (seenIds.has(q.bankId)) errors.push(issue('DUPLICATE_QUESTION', `Q${index + 1} repeats Q${seenIds.get(q.bankId) + 1}.`, { index }));
+    else seenIds.set(q.bankId, index);
+    const key = textKey(q.question);
+    if (seenText.has(key) && seenText.get(key) !== index) errors.push(issue('DUPLICATE_TEXT', `Q${index + 1} has the same text as Q${seenText.get(key) + 1}.`, { index }));
+    else seenText.set(key, index);
+    const b = bankState.get(q.bankId);
+    if (!b) errors.push(issue('QUESTION_MISSING', `Q${index + 1} is no longer in the question bank.`, { index }));
+    else if (b.status !== 'approved') errors.push(issue('QUESTION_NOT_APPROVED', `Q${index + 1} is ${b.status} in the question bank.`, { index }));
+    else if ((b.reportCount ?? 0) > 0) warnings.push(issue('QUESTION_REPORTED', `Q${index + 1} was reported by ${b.reportCount} student(s).`, { index }));
+  });
+
+  // Difficulty mix (whole paper).
+  const levels = { easy: 0, medium: 0, hard: 0 };
+  for (const q of qs) if (q.difficulty in levels) levels[q.difficulty]++;
+  if (qs.length) {
+    for (const [level, want] of Object.entries(mix)) {
+      const got = levels[level] / qs.length;
+      if (Math.abs(got - want) > 0.15) warnings.push(issue('DIFFICULTY_MIX', `${Math.round(got * 100)}% ${level} (target ${Math.round(want * 100)}%).`));
+    }
+  }
+  const ai = qs.filter((q) => q.aiGenerated).length;
+  if (ai) warnings.push(issue('AI_GENERATED', `${ai} question(s) were written by AI for this paper. Check their answer keys and explanations.`));
+
+  // Overlap with other live papers of the same exam stage and language.
+  const mine = new Set(qs.map((q) => q.bankId));
+  for (const other of otherPapers) {
+    const shared = (other.questions ?? []).filter((q) => mine.has(q.bankId)).length;
+    if (qs.length && shared / qs.length > 0.3) warnings.push(issue('OVERLAP', `${shared} questions are also in "${other.title}".`, { paperId: other._id }));
+  }
+
+  return {
+    passed: errors.length === 0,
+    errors,
+    warnings,
+    checkedAt: new Date(),
+    stats: { difficulty: levels, aiQuestions: ai, topics: new Set(qs.map((q) => q.topicId)).size },
+  };
+}
+
+/** Summary without questions (lists, student dashboard). */
+export function paperSummary(p) {
+  return {
+    id: p._id,
+    scope: p.scope,
+    examId: p.examId,
+    examName: p.examName,
+    patternId: p.patternId,
+    stage: p.stage,
+    language: p.language,
+    title: p.title,
+    number: p.number,
+    version: p.version,
+    supersedes: p.supersedes ?? null,
+    patternVersion: p.patternVersion,
+    status: p.status,
+    totalQuestions: p.totalQuestions,
+    totalMarks: p.totalMarks,
+    durationMinutes: p.durationMinutes,
+    sectionalTiming: p.sectionalTiming,
+    sections: p.sections,
+    validation: p.validation ? { passed: p.validation.passed, errors: p.validation.errors.length, warnings: p.validation.warnings.length } : null,
+    origin: p.origin ?? null,
+    autoPublished: Boolean(p.autoPublished),
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt,
+    reviewedAt: p.reviewedAt ?? null,
+    publishedAt: p.publishedAt ?? null,
+    reviewComment: p.reviewComment ?? null,
+  };
+}
+
+export class PaperBank {
+  /**
+   * @param db collections map (connectDb)
+   * @param bank QuestionBank
+   * @param topUp optional async ({ exam, subject, language, count }) => bankIds[]
+   *   (AI top-up of the shared bank; omitted = never call the AI)
+   */
+  constructor(db, { bank, topUp = null, now = () => new Date(), log = console } = {}) {
+    this.papers = db.mockPapers;
+    this.jobs = db.mockPaperJobs;
+    this.config = db.mockPaperConfig;
+    this.audit = db.adminAudit;
+    this.bankCol = db.questionBank;
+    this.bank = bank;
+    this.topUp = topUp;
+    this.now = now;
+    this.log = log;
+  }
+
+  // ── Config ────────────────────────────────────────────────────────────────
+
+  async globalConfig() {
+    const doc = await this.config.findOne({ _id: 'global' });
+    return { ...DEFAULT_GLOBAL_CONFIG, ...(doc ?? {}), _id: undefined };
+  }
+
+  async scopeConfig(scope) {
+    const doc = await this.config.findOne({ _id: scope });
+    const { _id, ...rest } = doc ?? {};
+    return { ...DEFAULT_SCOPE_CONFIG, ...rest };
+  }
+
+  async setScopeConfig(scope, patch, actorId) {
+    const before = await this.scopeConfig(scope);
+    const next = { ...before, ...patch };
+    if (next.minInventory > next.targetInventory) throw new PaperError('BAD_CONFIG', 'The minimum inventory cannot be above the target.');
+    const mix = next.difficultyMix;
+    if (Math.abs((mix.easy ?? 0) + (mix.medium ?? 0) + (mix.hard ?? 0) - 1) > 0.001) throw new PaperError('BAD_CONFIG', 'Difficulty shares must add up to 100%.');
+    await this.config.updateOne({ _id: scope }, { $set: { ...next, updatedAt: this.now(), updatedBy: actorId } }, { upsert: true });
+    await this.#audit(actorId, 'paper_config', scope, { from: before, to: next });
+    return next;
+  }
+
+  async setGlobalConfig(patch, actorId) {
+    const before = await this.globalConfig();
+    const next = { ...before, ...patch };
+    delete next._id;
+    await this.config.updateOne({ _id: 'global' }, { $set: { ...next, updatedAt: this.now(), updatedBy: actorId } }, { upsert: true });
+    await this.#audit(actorId, 'paper_config_global', 'global', { from: before, to: next });
+    return next;
+  }
+
+  /** AI questions written by paper jobs this calendar month (UTC). */
+  async aiUsedThisMonth() {
+    const n = this.now();
+    const since = new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), 1));
+    const [r] = await this.jobs.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: null, n: { $sum: '$aiQuestions' } } }]).toArray();
+    return r?.n ?? 0;
+  }
+
+  /** Every verified pattern × language with its settings and inventory. */
+  async scopes() {
+    const out = [];
+    const counts = new Map(
+      (await this.papers.aggregate([{ $group: { _id: { s: '$scope', st: '$status' }, n: { $sum: 1 } } }]).toArray())
+        .map((r) => [`${r._id.s}|${r._id.st}`, r.n]),
+    );
+    const active = new Map((await this.jobs.find({ active: true }).toArray()).map((j) => [j.scope, j]));
+    const configs = new Map((await this.config.find({ _id: { $ne: 'global' } }).toArray()).map((c) => [c._id, c]));
+    for (const exam of examCatalog.flatMap((c) => c.exams ?? [])) {
+      for (const p of mockPatterns(exam)) {
+        for (const language of p.languages) {
+          const scope = scopeOf(p.id, language);
+          const { _id, ...cfg } = configs.get(scope) ?? {};
+          const inv = Object.fromEntries(PAPER_STATUSES.map((s) => [s, counts.get(`${scope}|${s}`) ?? 0]));
+          out.push({
+            scope, examId: exam.id, examName: exam.name, categoryId: exam.categoryId, patternId: p.id, stage: p.stage, language,
+            patternAvailable: p.available, unavailableReason: p.unavailableReason,
+            config: { ...DEFAULT_SCOPE_CONFIG, ...cfg },
+            inventory: inv,
+            activeJob: active.has(scope) ? { id: active.get(scope)._id, status: active.get(scope).status } : null,
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  // ── Generation ────────────────────────────────────────────────────────────
+
+  async #liveIn(scope, exceptId = null) {
+    return this.papers.find({ scope, status: { $in: LIVE }, ...(exceptId ? { _id: { $ne: exceptId } } : {}) }, { projection: { title: 1, 'questions.bankId': 1 } }).toArray();
+  }
+
+  async #bankState(bankIds) {
+    const rows = await this.bankCol.find({ _id: { $in: bankIds } }, { projection: { status: 1, reportCount: 1 } }).toArray();
+    return new Map(rows.map((r) => [r._id, r]));
+  }
+
+  async validate(paper) {
+    const { exam, pattern } = resolvePattern(paper.patternId);
+    const cfg = await this.scopeConfig(paper.scope);
+    return validatePaper(paper, {
+      pattern,
+      subjects: exam ? mockSubjects(exam) : new Map(),
+      bankState: await this.#bankState((paper.questions ?? []).map((q) => q.bankId)),
+      otherPapers: await this.#liveIn(paper.scope, paper._id),
+      mix: cfg.difficultyMix,
+    });
+  }
+
+  /**
+   * Picks approved questions section by section (preferring questions not in
+   * other live papers of this scope); tops the bank up with AI only for a
+   * short section and only within [aiAllowance]. Throws INSUFFICIENT_QUESTIONS.
+   */
+  async assemble({ exam, pattern, language, mix, aiAllowance = 0, aiCounter = { n: 0 } }) {
+    const subjects = mockSubjects(exam);
+    const live = await this.#liveIn(scopeOf(pattern.id, language));
+    const usedElsewhere = [...new Set(live.flatMap((p) => p.questions.map((q) => q.bankId)))];
+    const questions = [];
+    const aiIds = new Set();
+    let aiLeft = aiAllowance;
+    const short = [];
+
+    for (const sec of pattern.sections) {
+      const subject = subjects.get(sec.subjectId);
+      const topicIds = subject.topics.map((t) => t.id);
+      const topicName = new Map(subject.topics.map((t) => [t.id, t.name]));
+      const pickSection = async () => {
+        const picked = [];
+        const exclude = () => [...questions.map((q) => q.bankId), ...picked.map((q) => q.bankId)];
+        for (const [level, n] of splitByMix(sec.questions, mix)) {
+          picked.push(...(await this.bank.pickEligible({ topicIds, difficulty: level, language, count: n, excludeIds: exclude(), seenIds: usedElsewhere, examId: exam.id })));
+        }
+        if (picked.length < sec.questions) {
+          picked.push(...(await this.bank.pickEligible({ topicIds, language, count: sec.questions - picked.length, excludeIds: exclude(), seenIds: usedElsewhere, examId: exam.id })));
+        }
+        return picked;
+      };
+      let picked = await pickSection();
+      if (picked.length < sec.questions && aiLeft > 0 && this.topUp) {
+        const want = Math.min(aiLeft, sec.questions - picked.length + Math.ceil((sec.questions - picked.length) * 0.25));
+        const added = await this.topUp({ exam, subject, language, count: want });
+        aiLeft -= added.length;
+        aiCounter.n += added.length; // counted against the budget even if the paper later fails
+        for (const id of added) aiIds.add(id);
+        picked = await pickSection();
+      }
+      if (picked.length < sec.questions) short.push({ section: sec.name, subjectId: sec.subjectId, needed: sec.questions, available: picked.length });
+      questions.push(
+        ...picked.slice(0, sec.questions).map(({ id: _id, validation: _v, ...q }) => ({
+          ...q,
+          topicName: topicName.get(q.topicId) ?? q.topicId,
+          subjectId: subject.id,
+          subjectName: subject.name,
+          section: sec.name,
+          marks: sec.marksPerQuestion,
+          negative: sec.negativePerQuestion,
+          aiGenerated: aiIds.has(q.bankId),
+        })),
+      );
+    }
+    const aiUsed = aiAllowance - aiLeft;
+    if (short.length) throw new PaperError('INSUFFICIENT_QUESTIONS', `Not enough approved questions for ${short.map((s) => s.section).join(', ')}.`, { sections: short, aiQuestions: aiUsed });
+    return { questions, aiQuestions: aiUsed };
+  }
+
+  async #nextNumber(scope) {
+    const r = await this.config.findOneAndUpdate({ _id: `seq:${scope}` }, { $inc: { n: 1 } }, { upsert: true, returnDocument: 'after' });
+    return r.n;
+  }
+
+  /**
+   * Builds, validates and stores ONE paper. Status: failed (errors) or
+   * pending_review; auto-published only under every condition in the header.
+   */
+  async generatePaper({ patternId, language, jobId = null, trigger = 'manual', aiAllowance = 0, aiCounter = { n: 0 }, actorId = 'system' }) {
+    const { exam, pattern } = resolvePattern(patternId);
+    if (!exam || !pattern) throw new PaperError('NO_PATTERN', 'Unknown exam pattern.');
+    if (!pattern.available) throw new PaperError('PATTERN_UNAVAILABLE', `Pattern is not verified for full-length tests (${pattern.unavailableReason}).`);
+    if (!pattern.languages.includes(language)) throw new PaperError('LANGUAGE_UNSUPPORTED', `This exam pattern has no ${language} paper.`);
+    const scope = scopeOf(pattern.id, language);
+    const cfg = await this.scopeConfig(scope);
+    const { questions, aiQuestions } = await this.assemble({ exam, pattern, language, mix: cfg.difficultyMix, aiAllowance, aiCounter });
+    const number = await this.#nextNumber(scope);
+    const now = this.now();
+    const paper = {
+      _id: `pap_${crypto.randomUUID()}`,
+      scope,
+      examId: exam.id,
+      examName: exam.name,
+      categoryId: exam.categoryId,
+      patternId: pattern.id,
+      stage: pattern.stage,
+      language,
+      title: `${exam.name} ${pattern.stage} — Mock ${number}`,
+      number,
+      version: 1,
+      supersedes: null,
+      patternVersion: pattern.version,
+      durationMinutes: pattern.durationMinutes,
+      totalQuestions: pattern.totalQuestions,
+      totalMarks: pattern.totalMarks,
+      sectionalTiming: pattern.sectionalTiming,
+      sections: pattern.sections.map((s) => ({ name: s.name, subjectId: s.subjectId, subjectName: s.subjectName, questions: s.questions, minutes: s.minutes, marksPerQuestion: s.marksPerQuestion, negativePerQuestion: s.negativePerQuestion })),
+      source: pattern.source,
+      questions,
+      origin: { jobId, trigger, aiQuestions, bankQuestions: questions.length - aiQuestions },
+      createdAt: now,
+      updatedAt: now,
+      history: [{ at: now, by: actorId, action: 'generated' }],
+    };
+    paper.validation = await this.validate(paper);
+    paper.status = paper.validation.passed ? 'pending_review' : 'failed';
+    await this.papers.insertOne(paper);
+    if (paper.status === 'pending_review') await this.#maybeAutoPublish(paper, cfg);
+    return this.papers.findOne({ _id: paper._id });
+  }
+
+  async #maybeAutoPublish(paper, cfg) {
+    const g = await this.globalConfig();
+    const clean = paper.validation.passed && paper.validation.warnings.length === 0 && (paper.origin?.aiQuestions ?? 0) === 0;
+    if (!cfg.autoPublish || g.autoPublishDisabled || !clean) return;
+    const now = this.now();
+    const r = await this.papers.updateOne(
+      { _id: paper._id, status: 'pending_review' },
+      { $set: { status: 'published', autoPublished: true, reviewedAt: now, reviewedBy: 'auto', publishedAt: now, publishedBy: 'auto', updatedAt: now }, $push: { history: { at: now, by: 'auto', action: 'auto_publish' } } },
+    );
+    if (r.modifiedCount) await this.#audit('system:auto-publish', 'paper_auto_publish', paper._id, { scope: paper.scope });
+  }
+
+  // ── Review / publication ─────────────────────────────────────────────────
+
+  async get(id) {
+    return this.papers.findOne({ _id: id });
+  }
+
+  async list({ scope = null, examId = null, status = null, page = 1, pageSize = 20 }) {
+    const f = {};
+    if (scope) f.scope = scope;
+    if (examId) f.examId = examId;
+    if (status) f.status = status;
+    const [total, items] = await Promise.all([
+      this.papers.countDocuments(f),
+      this.papers.find(f, { projection: { questions: 0, history: 0 } }).sort({ createdAt: -1 }).skip((page - 1) * pageSize).limit(pageSize).toArray(),
+    ]);
+    return { total, page, pageSize, items: items.map(paperSummary) };
+  }
+
+  async #transition(id, from, set, action, actorId, note = null) {
+    const now = this.now();
+    const r = await this.papers.findOneAndUpdate(
+      { _id: id, status: { $in: from } },
+      { $set: { ...set, updatedAt: now }, $push: { history: { at: now, by: actorId, action, note } } },
+      { returnDocument: 'after' },
+    );
+    if (!r) {
+      const p = await this.get(id);
+      if (!p) throw new PaperError('NOT_FOUND', 'Paper not found.');
+      throw new PaperError('BAD_STATUS', `A ${p.status.replace('_', ' ')} paper cannot be ${action}.`);
+    }
+    await this.#audit(actorId, `paper_${action}`, id, { note });
+    return r;
+  }
+
+  /** Re-checks against the live bank; stores the fresh report. */
+  async revalidate(id) {
+    const p = await this.get(id);
+    if (!p) throw new PaperError('NOT_FOUND', 'Paper not found.');
+    const validation = await this.validate(p);
+    const set = { validation };
+    // An editable paper follows its report; approved / published papers keep their status.
+    if (EDITABLE.includes(p.status) && p.status !== 'rejected') set.status = validation.passed ? 'pending_review' : 'failed';
+    await this.papers.updateOne({ _id: id }, { $set: set });
+    return { ...p, ...set };
+  }
+
+  async approve(id, actorId, comment = null) {
+    const p = await this.revalidate(id);
+    if (!p.validation.passed) throw new PaperError('VALIDATION_FAILED', 'Fix the validation errors before approving.', { errors: p.validation.errors });
+    return this.#transition(id, ['pending_review'], { status: 'approved', reviewedAt: this.now(), reviewedBy: actorId, reviewComment: comment }, 'approved', actorId, comment);
+  }
+
+  async reject(id, actorId, comment) {
+    return this.#transition(id, ['pending_review', 'approved', 'failed'], { status: 'rejected', reviewedAt: this.now(), reviewedBy: actorId, reviewComment: comment }, 'rejected', actorId, comment);
+  }
+
+  async publish(id, actorId) {
+    const p = await this.revalidate(id);
+    if (!['approved', 'unpublished'].includes(p.status)) throw new PaperError('BAD_STATUS', 'Only an approved paper can be published.');
+    if (!p.validation.passed) throw new PaperError('VALIDATION_FAILED', 'This paper no longer passes validation (e.g. a question was rejected). Create a new version.', { errors: p.validation.errors });
+    return this.#transition(id, ['approved', 'unpublished'], { status: 'published', publishedAt: this.now(), publishedBy: actorId }, 'published', actorId);
+  }
+
+  /** Students can no longer START it; attempts in progress keep their own copy. */
+  async unpublish(id, actorId, comment = null) {
+    return this.#transition(id, ['published'], { status: 'unpublished', unpublishedAt: this.now() }, 'unpublished', actorId, comment);
+  }
+
+  /**
+   * Swaps question [index] of an editable paper for another approved question
+   * of the same section ([bankId], or one picked automatically). Never on an
+   * approved / published paper — those need a new version.
+   */
+  async replaceQuestion(id, index, { bankId = null, actorId }) {
+    const p = await this.get(id);
+    if (!p) throw new PaperError('NOT_FOUND', 'Paper not found.');
+    if (!EDITABLE.includes(p.status)) throw new PaperError('PAPER_IMMUTABLE', 'Approved and published papers cannot change. Create a new version.');
+    const old = p.questions[index];
+    if (!old) throw new PaperError('BAD_INDEX', 'No such question.');
+    const { exam } = resolvePattern(p.patternId);
+    const subject = mockSubjects(exam).get(old.subjectId);
+    const topicIds = subject.topics.map((t) => t.id);
+    const inPaper = p.questions.map((q) => q.bankId);
+    let next;
+    if (bankId) {
+      const d = await this.bankCol.findOne({ _id: bankId, status: 'approved', language: p.language, topicId: { $in: topicIds } });
+      if (!d) throw new PaperError('BAD_REPLACEMENT', 'That question is not an approved question of this section and language.');
+      if (inPaper.includes(bankId)) throw new PaperError('BAD_REPLACEMENT', 'That question is already in the paper.');
+      next = { bankId: d._id, topicId: d.topicId, subjectId: d.subjectId ?? null, nodeId: d.nodeId ?? null, difficulty: d.difficulty, question: d.question, options: d.options, correctIndex: d.correctIndex, explanation: d.explanation, formula: d.formula, steps: d.steps, concept: d.concept, tip: d.tip, wrongReasons: d.wrongReasons };
+    } else {
+      const live = await this.#liveIn(p.scope, p._id);
+      const usedElsewhere = live.flatMap((x) => x.questions.map((q) => q.bankId));
+      [next] = await this.bank.pickEligible({ topicIds, difficulty: old.difficulty, language: p.language, count: 1, excludeIds: inPaper, seenIds: usedElsewhere, examId: p.examId });
+      if (!next) [next] = await this.bank.pickEligible({ topicIds, language: p.language, count: 1, excludeIds: inPaper, seenIds: usedElsewhere, examId: p.examId });
+      if (!next) throw new PaperError('NO_REPLACEMENT', 'No other approved question is available for this section.');
+      const { id: _i, validation: _v, ...rest } = next;
+      next = rest;
+    }
+    const replacement = {
+      ...next,
+      topicName: subject.topics.find((t) => t.id === next.topicId)?.name ?? next.topicId,
+      subjectId: old.subjectId,
+      subjectName: old.subjectName,
+      section: old.section,
+      marks: old.marks,
+      negative: old.negative,
+      aiGenerated: false,
+    };
+    const now = this.now();
+    const r = await this.papers.findOneAndUpdate(
+      { _id: id, status: { $in: EDITABLE }, [`questions.${index}.bankId`]: old.bankId },
+      { $set: { [`questions.${index}`]: replacement, updatedAt: now }, $push: { history: { at: now, by: actorId, action: 'replace_question', note: `Q${index + 1}: ${old.bankId} → ${replacement.bankId}` } } },
+      { returnDocument: 'after' },
+    );
+    if (!r) throw new PaperError('CONFLICT', 'The paper changed meanwhile. Reload and try again.');
+    await this.#audit(actorId, 'paper_replace_question', id, { index, from: old.bankId, to: replacement.bankId });
+    return this.revalidate(id);
+  }
+
+  /** Editable copy of any paper (version + 1). The original never changes. */
+  async newVersion(id, actorId) {
+    const p = await this.get(id);
+    if (!p) throw new PaperError('NOT_FOUND', 'Paper not found.');
+    const { pattern } = resolvePattern(p.patternId);
+    const now = this.now();
+    const latest = await this.papers.find({ scope: p.scope, number: p.number }).sort({ version: -1 }).limit(1).next();
+    const copy = {
+      ...p,
+      _id: `pap_${crypto.randomUUID()}`,
+      version: (latest?.version ?? p.version) + 1,
+      supersedes: p._id,
+      // Marking / timing follow the CURRENT pattern; questions keep their snapshot.
+      patternVersion: pattern?.version ?? p.patternVersion,
+      durationMinutes: pattern?.durationMinutes ?? p.durationMinutes,
+      totalMarks: pattern?.totalMarks ?? p.totalMarks,
+      title: p.title.replace(/ \(v\d+\)$/, '') + ` (v${(latest?.version ?? p.version) + 1})`,
+      createdAt: now,
+      updatedAt: now,
+      reviewedAt: null, reviewedBy: null, reviewComment: null, publishedAt: null, publishedBy: null, autoPublished: false,
+      history: [{ at: now, by: actorId, action: 'new_version', note: `from ${p._id}` }],
+      origin: { ...p.origin, trigger: 'new_version' },
+    };
+    copy.validation = await this.validate(copy);
+    copy.status = copy.validation.passed ? 'pending_review' : 'failed';
+    await this.papers.insertOne(copy);
+    await this.#audit(actorId, 'paper_new_version', copy._id, { from: p._id });
+    return copy;
+  }
+
+  // ── Jobs (durable queue in MongoDB) ──────────────────────────────────────
+
+  /** One active job per scope (unique partial index); a second request returns the first. */
+  async enqueue({ patternId, language, count, trigger = 'manual', actorId = 'system', retryOf = null }) {
+    const { pattern } = resolvePattern(patternId);
+    if (!pattern) throw new PaperError('NO_PATTERN', 'Unknown exam pattern.');
+    if (!pattern.available) throw new PaperError('PATTERN_UNAVAILABLE', `Pattern is not verified for full-length tests (${pattern.unavailableReason}).`);
+    const scope = scopeOf(pattern.id, language);
+    const job = {
+      _id: `job_${crypto.randomUUID()}`,
+      scope, patternId: pattern.id, language, requested: count, trigger, requestedBy: actorId, retryOf,
+      status: 'queued', active: true, attempts: 0, runAfter: this.now(),
+      produced: [], failedPapers: 0, aiQuestions: 0, error: null, log: [],
+      createdAt: this.now(),
+    };
+    try {
+      await this.jobs.insertOne(job);
+      return { job, created: true };
+    } catch (err) {
+      if (err?.code !== 11000) throw err;
+      return { job: await this.jobs.findOne({ scope, active: true }), created: false };
+    }
+  }
+
+  async #claim() {
+    const now = this.now();
+    return this.jobs.findOneAndUpdate(
+      { active: true, $or: [{ status: 'queued', runAfter: { $lte: now } }, { status: 'running', lockedUntil: { $lt: now } }] },
+      { $set: { status: 'running', startedAt: now, lockedUntil: new Date(now.getTime() + LOCK_MS) }, $inc: { attempts: 1 } },
+      { sort: { createdAt: 1 }, returnDocument: 'after' },
+    );
+  }
+
+  /** Runs queued jobs until none is left (or [max]). Safe on several servers. */
+  async runJobs({ max = 5 } = {}) {
+    let ran = 0;
+    while (ran < max) {
+      const job = await this.#claim();
+      if (!job) break;
+      ran++;
+      await this.#run(job);
+    }
+    return ran;
+  }
+
+  async #run(job) {
+    const g = await this.globalConfig();
+    const cfg = await this.scopeConfig(job.scope);
+    const note = (msg) => ({ at: this.now(), msg });
+    const done = job.produced.length;
+    // AI questions of the paper being built (recorded even when it fails).
+    let counter = { n: 0 };
+    try {
+      for (let i = done; i < job.requested; i++) {
+        counter = { n: 0 };
+        const budgetLeft = Math.max(0, g.monthlyAiQuestionBudget - (await this.aiUsedThisMonth()));
+        const allowance = cfg.allowAiTopUp ? budgetLeft : 0;
+        const paper = await this.generatePaper({ patternId: job.patternId, language: job.language, jobId: job._id, trigger: job.trigger, aiAllowance: allowance, aiCounter: counter, actorId: job.requestedBy });
+        await this.jobs.updateOne(
+          { _id: job._id },
+          {
+            $push: { produced: paper._id, log: note(`${paper.title}: ${paper.status}`) },
+            $inc: { aiQuestions: counter.n, failedPapers: paper.status === 'failed' ? 1 : 0 },
+            $set: { lockedUntil: new Date(this.now().getTime() + LOCK_MS) },
+          },
+        );
+        counter = { n: 0 };
+      }
+      await this.jobs.updateOne({ _id: job._id }, { $set: { status: 'succeeded', active: false, finishedAt: this.now(), lockedUntil: null } });
+    } catch (err) {
+      const permanent = err instanceof PaperError || err?.retryable === false;
+      const retry = !permanent && job.attempts < g.maxJobAttempts;
+      const error = { code: err?.code ?? 'GENERATION_ERROR', message: String(err?.message ?? err).slice(0, 500), details: err?.details ?? null };
+      this.log.warn?.(`[paper-job] ${job._id} ${job.scope}: ${error.code} ${error.message}${retry ? ' (will retry)' : ''}`);
+      await this.jobs.updateOne(
+        { _id: job._id },
+        {
+          $set: retry
+            ? { status: 'queued', runAfter: new Date(this.now().getTime() + RETRY_DELAY_MS), error, lockedUntil: null }
+            : { status: 'failed', active: false, error, finishedAt: this.now(), lockedUntil: null },
+          $inc: { aiQuestions: counter.n },
+          $push: { log: note(`${error.code}: ${error.message}`) },
+        },
+      );
+    }
+    return this.jobs.findOne({ _id: job._id });
+  }
+
+  async listJobs({ status = null, page = 1, pageSize = 20 }) {
+    const f = status ? { status } : {};
+    const [total, items] = await Promise.all([
+      this.jobs.countDocuments(f),
+      this.jobs.find(f).sort({ createdAt: -1 }).skip((page - 1) * pageSize).limit(pageSize).toArray(),
+    ]);
+    return { total, page, pageSize, items: items.map(({ _id, ...j }) => ({ id: _id, ...j })) };
+  }
+
+  /** New job for a failed one's scope (same count). */
+  async retryJob(id, actorId) {
+    const j = await this.jobs.findOne({ _id: id });
+    if (!j) throw new PaperError('NOT_FOUND', 'Job not found.');
+    if (j.status !== 'failed') throw new PaperError('BAD_STATUS', 'Only a failed job can be retried.');
+    const left = Math.max(1, j.requested - (j.produced?.length ?? 0));
+    const r = await this.enqueue({ patternId: j.patternId, language: j.language, count: left, trigger: 'retry', actorId, retryOf: j._id });
+    await this.#audit(actorId, 'paper_job_retry', id, { newJob: r.job._id });
+    return r;
+  }
+
+  // ── Replenishment ─────────────────────────────────────────────────────────
+
+  /**
+   * For every enabled scope below its minimum published inventory, queues ONE
+   * job for (target − published − papers already awaiting review), capped at
+   * the batch size. Drafts and failed papers never count as inventory.
+   */
+  async replenish() {
+    const queued = [];
+    const cfgs = await this.config.find({ _id: { $not: /^(global|seq:)/ }, replenishEnabled: true }).toArray();
+    for (const c of cfgs) {
+      const scope = c._id;
+      const cfg = { ...DEFAULT_SCOPE_CONFIG, ...c };
+      const [patternId, language] = [scope.slice(0, scope.lastIndexOf(':')), scope.slice(scope.lastIndexOf(':') + 1)];
+      const { pattern } = resolvePattern(patternId);
+      if (!pattern?.available) continue;
+      const [published, inReview, active] = await Promise.all([
+        this.papers.countDocuments({ scope, status: 'published' }),
+        this.papers.countDocuments({ scope, status: { $in: IN_REVIEW } }),
+        this.jobs.countDocuments({ scope, active: true }),
+      ]);
+      if (published >= cfg.minInventory || active) continue;
+      const need = Math.min(cfg.batchSize, cfg.targetInventory - published - inReview);
+      if (need <= 0) continue;
+      const { job, created } = await this.enqueue({ patternId, language, count: need, trigger: 'replenish' });
+      if (created) queued.push(job._id);
+    }
+    return queued;
+  }
+
+  // ── Statistics ────────────────────────────────────────────────────────────
+
+  async stats(sessions, results) {
+    const byStatus = Object.fromEntries((await this.papers.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]).toArray()).map((r) => [r._id, r.n]));
+    const jobs = Object.fromEntries((await this.jobs.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]).toArray()).map((r) => [r._id, r.n]));
+    const attempts = await sessions.aggregate([
+      { $match: { 'mock.paperId': { $type: 'string' } } },
+      { $lookup: { from: results.collectionName, localField: '_id', foreignField: 'sessionId', as: 'r', pipeline: [{ $project: { score: 1, maxScore: 1 } }] } },
+      { $group: {
+        _id: '$mock.paperId',
+        attempts: { $sum: 1 },
+        completed: { $sum: { $cond: [{ $gt: [{ $size: '$r' }, 0] }, 1, 0] } },
+        avgPct: { $avg: { $let: { vars: { x: { $first: '$r' } }, in: { $cond: [{ $gt: ['$$x.maxScore', 0] }, { $divide: ['$$x.score', '$$x.maxScore'] }, null] } } } },
+      } },
+      { $sort: { attempts: -1 } },
+      { $limit: 50 },
+    ]).toArray();
+    const titles = new Map((await this.papers.find({ _id: { $in: attempts.map((a) => a._id) } }, { projection: { title: 1, status: 1 } }).toArray()).map((p) => [p._id, p]));
+    return {
+      papers: Object.fromEntries(PAPER_STATUSES.map((s) => [s, byStatus[s] ?? 0])),
+      jobs: { queued: jobs.queued ?? 0, running: jobs.running ?? 0, succeeded: jobs.succeeded ?? 0, failed: jobs.failed ?? 0 },
+      aiQuestionsThisMonth: await this.aiUsedThisMonth(),
+      aiBudget: (await this.globalConfig()).monthlyAiQuestionBudget,
+      topPapers: attempts.map((a) => ({
+        paperId: a._id, title: titles.get(a._id)?.title ?? a._id, status: titles.get(a._id)?.status ?? null,
+        attempts: a.attempts, completed: a.completed, averagePercent: a.avgPct == null ? null : Math.round(a.avgPct * 1000) / 10,
+      })),
+    };
+  }
+
+  // ── Students ──────────────────────────────────────────────────────────────
+
+  /** Published papers of a pattern + language (no questions). */
+  async published(patternId, language) {
+    return this.papers
+      .find({ scope: scopeOf(patternId, language), status: 'published' }, { projection: { questions: 0, history: 0, validation: 0 } })
+      .sort({ number: 1, version: -1 })
+      .toArray();
+  }
+
+  async #audit(actorId, action, targetId, extra = {}) {
+    await this.audit?.insertOne({ _id: crypto.randomUUID(), at: this.now(), actorId, action, targetId, ...extra });
+  }
+}
+
+/**
+ * AI top-up for paper generation: writes questions for one subject into the
+ * SHARED bank through the normal path (bank.add → quality checks; only
+ * validated questions are approved, the rest wait for moderation). Returns
+ * the stored bank ids. Preview / sample generators never feed papers.
+ */
+export function createPaperTopUp({ questionGenerator, bank, pools = null, examsOf, schemeOf = () => null, maxPerCall = 40, mix = DEFAULT_MIX }) {
+  return async ({ exam, subject, language, count }) => {
+    const ids = [];
+    const topics = subject.topics;
+    const scheme = schemeOf(exam.id);
+    for (const [level, n] of splitByMix(count, mix)) {
+      for (let left = n; left > 0; left -= maxPerCall) {
+        const generated = await questionGenerator.generate({
+          exam: scheme ? { ...exam, scheme } : exam,
+          stage: null,
+          topics,
+          difficulty: level,
+          count: Math.min(left, maxPerCall),
+          language,
+        });
+        if (generated.isPreview || !generated.questions?.length) return ids;
+        const stored = await bank.add(generated.questions, {
+          examId: exam.id, language, model: generated.model ?? null, pools, examsOf, subjectOf: () => subject.id,
+        });
+        ids.push(...stored.map((q) => q.bankId));
+      }
+    }
+    return ids;
+  };
+}

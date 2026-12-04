@@ -58,6 +58,10 @@ export async function connectDb({ uri, db: dbName }) {
     userQuestionHistory: db.collection('user_question_history'),
     // Role / account-status changes by admins (services/adminAccess.js). Never deleted.
     adminAudit: db.collection('admin_audit'),
+    // Mock Paper Bank (services/paperBank.js): published papers are frozen snapshots.
+    mockPapers: db.collection('mock_papers'),
+    mockPaperJobs: db.collection('mock_paper_jobs'),
+    mockPaperConfig: db.collection('mock_paper_config'),
   };
 
   await Promise.all([
@@ -81,6 +85,13 @@ export async function connectDb({ uri, db: dbName }) {
     collections.adminAudit.createIndex({ at: -1 }),
     collections.adminAudit.createIndex({ targetId: 1, at: -1 }),
     collections.users.createIndex({ role: 1 }),
+    collections.mockPapers.createIndex({ scope: 1, status: 1, number: 1 }),
+    collections.mockPapers.createIndex({ status: 1, createdAt: -1 }),
+    // One active generation job per exam stage × language (duplicate jobs impossible).
+    collections.mockPaperJobs.createIndex({ scope: 1 }, { unique: true, partialFilterExpression: { active: true } }),
+    collections.mockPaperJobs.createIndex({ active: 1, status: 1, runAfter: 1 }),
+    collections.mockPaperJobs.createIndex({ createdAt: -1 }),
+    collections.sessions.createIndex({ 'mock.paperId': 1, userId: 1 }, { partialFilterExpression: { 'mock.paperId': { $type: 'string' } } }),
     collections.userQuestionHistory.createIndex({ userId: 1, examId: 1, bookmarked: 1 }),
     collections.userQuestionHistory.createIndex({ userId: 1, examId: 1, topicId: 1 }),
     collections.userQuestionHistory.createIndex({ userId: 1, bankId: 1 }),

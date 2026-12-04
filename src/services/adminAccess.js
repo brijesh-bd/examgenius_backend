@@ -80,7 +80,8 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * Admin console API (/admin/overview, /admin/users, /admin/audit, /admin/patterns).
  * `db` = the collections map from connectDb.
  */
-export function registerAdminRoutes(api, { requireAuth, httpError, db, adminIds }) {
+/** Route guards shared by every admin module: need('perm') / superOnly. */
+export function adminGuards({ httpError, adminIds }) {
   const need = (perm) => (req, _res, next) => {
     const a = accessOf(req.user, adminIds);
     if (a.role === 'user') throw httpError(403, 'Admins only', 'ADMIN_ONLY');
@@ -89,9 +90,16 @@ export function registerAdminRoutes(api, { requireAuth, httpError, db, adminIds 
     next();
   };
   const superOnly = (req, _res, next) => {
-    if (accessOf(req.user, adminIds).role !== 'super_admin') throw httpError(403, 'Super Admin only', 'SUPER_ADMIN_ONLY');
+    const a = accessOf(req.user, adminIds);
+    if (a.role !== 'super_admin') throw httpError(403, 'Super Admin only', 'SUPER_ADMIN_ONLY');
+    req.access = a;
     next();
   };
+  return { need, superOnly };
+}
+
+export function registerAdminRoutes(api, { requireAuth, httpError, db, adminIds }) {
+  const { need, superOnly } = adminGuards({ httpError, adminIds });
   const activeSupers = () => db.users.countDocuments({ role: 'super_admin', status: { $ne: 'suspended' } });
 
   // Live counts only — nothing hardcoded.
@@ -114,6 +122,11 @@ export function registerAdminRoutes(api, { requireAuth, httpError, db, adminIds 
       ]).toArray().then((r) => r[0]?.n ?? 0),
       db.aiGenerationLog.countDocuments({ at: { $gte: since24 } }),
     ]);
+    const [paperRows, failedJobs] = await Promise.all([
+      db.mockPapers ? db.mockPapers.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]).toArray() : [],
+      db.mockPaperJobs ? db.mockPaperJobs.countDocuments({ status: 'failed' }) : 0,
+    ]);
+    const paperBy = Object.fromEntries(paperRows.map((r) => [r._id, r.n]));
     const byStatus = Object.fromEntries(bank.map((r) => [r._id ?? 'unknown', r.n]));
     res.json({
       users: { total: users, activeLast30Days: active, admins: admins + adminIds.size, suspended },
@@ -125,6 +138,13 @@ export function registerAdminRoutes(api, { requireAuth, httpError, db, adminIds 
       },
       questionBank: { approved: byStatus.approved ?? 0, pending: byStatus.pending ?? 0, rejected: byStatus.rejected ?? 0 },
       mocks: { fullLengthAttempts: mockAttempts, fullLengthCompleted: mockCompleted },
+      papers: {
+        published: paperBy.published ?? 0,
+        pendingReview: paperBy.pending_review ?? 0,
+        approved: paperBy.approved ?? 0,
+        failed: paperBy.failed ?? 0,
+        failedJobs,
+      },
       // ai_generation_log keeps 24 h (TTL); token cost is not recorded yet.
       ai: { callsLast24h: aiCalls24h, estimatedCost: null },
       generatedAt: new Date(),

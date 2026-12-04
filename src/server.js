@@ -24,6 +24,9 @@ import { AiOutlineStore } from './services/aiOutlineStore.js';
 import { createOutlineGenerator } from './services/outlineGenerator.js';
 import { TopicSummaryStore, createSummaryGenerator } from './services/topicSummary.js';
 import { NotesCache } from './services/notesCache.js';
+import { PaperBank, createPaperTopUp } from './services/paperBank.js';
+import { examsForTopic } from './services/bankPools.js';
+import { BANK_SCHEMES, SSC_SCHEMES } from './data/syllabusTrees/index.js';
 
 let db;
 try {
@@ -38,12 +41,25 @@ try {
 const aiOutlines = new AiOutlineStore(db);
 await aiOutlines.refresh();
 
+const bank = new QuestionBank(db.questionBank, db.sessions);
+const questionGenerator = createQuestionGenerator(config.ai);
+const pools = new BankPools({ poolConfig: db.poolConfig, bank: db.questionBank });
+// Mock Paper Bank: AI only tops up the shared bank inside a generation job.
+const paperBank = new PaperBank(db, {
+  bank,
+  topUp: createPaperTopUp({
+    questionGenerator, bank, pools, examsOf: examsForTopic,
+    schemeOf: (examId) => SSC_SCHEMES[examId] ?? BANK_SCHEMES[examId] ?? null,
+    maxPerCall: config.ai.maxQuestionsPerRequest,
+  }),
+});
+
 const app = createApp({
   config,
   users: new UserStore(db.users),
   practice: new PracticeStore(db, config.practice),
-  questionGenerator: createQuestionGenerator(config.ai),
-  bank: new QuestionBank(db.questionBank, db.sessions),
+  questionGenerator,
+  bank,
   subscription: new SubscriptionService(db, config.plans),
   library: new LibraryStore(db),
   notes: new NotesStore(db),
@@ -59,7 +75,7 @@ const app = createApp({
   notesCache: new NotesCache(db),
   summaryGenerator: createSummaryGenerator(config.ai),
   questionReports: db.questionReports,
-  pools: new BankPools({ poolConfig: db.poolConfig, bank: db.questionBank }),
+  pools,
   questionHistory: new QuestionHistory(db.userQuestionHistory),
   revisionStore: new RevisionStore(db),
   currentAffairs: new CurrentAffairsStore(db),
@@ -67,6 +83,7 @@ const app = createApp({
   caGenerator: createCaGenerator(config.ai),
   mockAnalyzer: createMockAnalyzer(config.ai),
   adminDb: db,
+  paperBank,
   revisionGenerator: createRevisionGenerator(config.ai),
   logRequests: true,
 });
@@ -90,3 +107,28 @@ const shutdown = async () => {
 };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
+// Mock Paper Bank worker: runs queued generation jobs and checks inventory.
+// Jobs live in MongoDB, so they survive restarts and the admin closing the app;
+// several servers can run this safely (jobs are claimed atomically).
+if (config.papers.worker) {
+  let busy = false;
+  const tick = async (replenish) => {
+    if (busy) return;
+    busy = true;
+    try {
+      if (replenish) {
+        const queued = await paperBank.replenish();
+        if (queued.length) console.log(`[papers] replenishment queued ${queued.length} job(s)`);
+      }
+      await paperBank.runJobs();
+    } catch (err) {
+      console.error(`[papers] worker error: ${err?.message ?? err}`);
+    } finally {
+      busy = false;
+    }
+  };
+  setInterval(() => tick(false), config.papers.jobPollSeconds * 1000).unref();
+  setInterval(() => tick(true), config.papers.replenishMinutes * 60_000).unref();
+  setTimeout(() => tick(true), 10_000).unref();
+}
