@@ -145,10 +145,17 @@ test('patterns: verified SSC CGL is usable; unverified railway and unmapped SSC 
   assert.ok(p.sections.every((s) => s.marksPerQuestion === 2 && s.negativePerQuestion === 0.5));
   assert.equal(mockPatterns(findExam('rrb_ntpc'))[0].unavailableReason, 'NOT_VERIFIED');
   assert.equal(mockPatterns(findExam('ssc_je'))[0].unavailableReason, 'UNMAPPED_SECTION');
-  // IBPS/SBI: structure verified, marking not re-verified → full-length off.
+  // IBPS/SBI: penalty clause read from the official notifications on 2026-12-04
+  // (negativeVerified) → enabled, with the penalty as a quarter of each question's marks.
   for (const id of ['ibps_po', 'ibps_clerk', 'ibps_rrb_po', 'ibps_rrb_clerk', 'ibps_so_it', 'sbi_po', 'sbi_clerk']) {
-    for (const p of mockPatterns(findExam(id))) assert.equal(p.unavailableReason, 'MARKING_NOT_VERIFIED', id);
+    for (const p of mockPatterns(findExam(id))) {
+      assert.equal(p.available, true, id);
+      assert.ok(p.source.verifiedOn && p.source.title, id);
+      for (const s of p.sections) assert.ok(Math.abs(s.negativePerQuestion * 4 - s.marksPerQuestion) < 0.001, id);
+    }
   }
+  // IBPS RRB SO IT: no official section table read yet → still not verified.
+  assert.equal(mockPatterns(findExam('ibps_rrb_so_it'))[0].unavailableReason, 'NOT_VERIFIED');
   // Railway: only Station Master (read from its CEN) is enabled.
   for (const id of ['rrb_ntpc', 'rrb_group_d', 'rrb_alp', 'rrb_je', 'rrb_tech_gr1_signal', 'rrb_tech_gr3']) {
     assert.equal(mockPatterns(findExam(id))[0].available, false, id);

@@ -38,7 +38,9 @@
       "https://rrbbhopal.gov.in/hcen0625.htm"
     ],
     "sourceNote": "CEN 06/2025 (NTPC Graduate). Official CEN PDF not retrievable this session (RRB sites refused connections / TLS errors); figures from secondary syllabus copies citing CEN 06/2025.",
-    "caveats": "CEN 06/2026 (Graduate, 2026 cycle) exists but its PDF was not read. Confirm 40/30/30 split and 1/3 negative marking from the official CEN."
+    "caveats": "CEN 06/2026 (Graduate, 2026 cycle) exists but its PDF was not read. Confirm 40/30/30 split and 1/3 negative marking from the official CEN. Official notification could not be opened on 2026-12-04 (RRB sites: TLS/connection errors) - Pattern Under Verification.",
+    "verifiedOn": null,
+    "patternVersion": 1
   },
   {
     "examId": "rrb_group_d",
@@ -86,7 +88,9 @@
       "https://rrbajmer.gov.in/Upload_PDF/Final-Detailed%20CEN%2009-2025%20Level-1-updated%20on%2030012026-639054049190206941.pdf"
     ],
     "sourceNote": "CEN 09/2025 (Level 1). Official PDF located on several RRB sites but could not be fetched (TLS/connection errors); split taken from multiple consistent secondary sources.",
-    "caveats": "Verify against the CEN 09/2025 PDF listed in sourceUrls."
+    "caveats": "Verify against the CEN 09/2025 PDF listed in sourceUrls. Official notification could not be opened on 2026-12-04 (RRB sites: TLS/connection errors) - Pattern Under Verification.",
+    "verifiedOn": null,
+    "patternVersion": 1
   },
   {
     "examId": "rrb_alp",
@@ -127,7 +131,9 @@
       "https://testbook.com/news/rrb-alp-cbt-1-exam-date-2026-out/"
     ],
     "sourceNote": "CEN 01/2026 (ALP). Official PDF unreachable (certificate error). 75 Q / 60 min / 1/3 negative is consistent across sources; section split from Testbook.",
-    "caveats": "Section split conflicts between secondary sites (one gives GS 20). Sources say General Awareness was dropped in 2026; older cycles had Maths, GIR, Basic Science & Engineering, GA. Backend lists 'technical' for ALP — not part of CBT-1 per these sources."
+    "caveats": "Section split conflicts between secondary sites (one gives GS 20). Sources say General Awareness was dropped in 2026; older cycles had Maths, GIR, Basic Science & Engineering, GA. Backend lists 'technical' for ALP — not part of CBT-1 per these sources. Official notification could not be opened on 2026-12-04 (RRB sites: TLS/connection errors) - Pattern Under Verification.",
+    "verifiedOn": null,
+    "patternVersion": 1
   },
   {
     "examId": "rrb_je",
@@ -175,7 +181,9 @@
       "https://rrb.indianrailways.gov.in/-/image/1787108023956Corrigendum_1_CEN_04-2026.pdf/examsDocuments"
     ],
     "sourceNote": "Pattern of earlier JE CENs (03/2024, 05/2025) from prior knowledge; CEN 05/2025 and CEN 04/2026 PDFs could not be fetched.",
-    "caveats": "Not confirmed this session from any source. Technical abilities are CBT-2 only."
+    "caveats": "Not confirmed this session from any source. Technical abilities are CBT-2 only. Official notification could not be opened on 2026-12-04 (RRB sites: TLS/connection errors) - Pattern Under Verification.",
+    "verifiedOn": null,
+    "patternVersion": 1
   },
   {
     "examId": "rrb_tech_gr1_signal",
@@ -230,7 +238,9 @@
       "https://rrbsecunderabad.gov.in/wp-content/uploads/2025/06/Detailed-CEN-2-2025_-Technician-Categories.pdf"
     ],
     "sourceNote": "CEN 02/2025 (Technician). Official PDFs located but unreachable; split from prior knowledge of CEN 02/2024/02/2025.",
-    "caveats": "Not confirmed this session. Backend has no computer/basic-science-engineering subject for this exam (subjectId null)."
+    "caveats": "Not confirmed this session. Backend has no computer/basic-science-engineering subject for this exam (subjectId null). Official notification could not be opened on 2026-12-04 (RRB sites: TLS/connection errors) - Pattern Under Verification.",
+    "verifiedOn": null,
+    "patternVersion": 1
   },
   {
     "examId": "rrb_tech_gr3",
@@ -277,7 +287,9 @@
       "https://www.rrbcdg.gov.in/uploads/2025/02-TECH/022025-CEN_updated.pdf"
     ],
     "sourceNote": "CEN 02/2025 (Technician). Official PDF unreachable; split from prior knowledge.",
-    "caveats": "Not confirmed this session."
+    "caveats": "Not confirmed this session. Official notification could not be opened on 2026-12-04 (RRB sites: TLS/connection errors) - Pattern Under Verification.",
+    "verifiedOn": null,
+    "patternVersion": 1
   },
   {
     "examId": "rrb_station_master",
@@ -316,8 +328,12 @@
     "sourceUrls": [
       "examgenius_backend/sources/cen/examsDocuments.pdf"
     ],
-    "sourceNote": "CEN 08/2026 (Station Master), para 15.1, read from the local official PDF: 120 minutes, 100 questions of 1 mark, 1/3 deducted per wrong answer.",
-    "caveats": "NOT the NTPC pattern: separate CEN with its own CBT plus CBAT (70:30 weightage). Section question counts derived from marks (each question 1 mark)."
+    "sourceNote": "CEN 08/2026 para 15.1 (official PDF in sources/cen/examsDocuments.pdf, re-read 2026-12-04): 120 minutes, 100 questions of 1 mark (60 / 20 / 20), \"1/3 mark shall be deducted for each wrong answer\".",
+    "caveats": "NOT the NTPC pattern: separate CEN with its own CBT plus CBAT (70:30 weightage). Section question counts derived from marks (each question 1 mark).",
+    "sourceTitle": "RRB Centralised Employment Notice (CEN) No. 08/2026 - Station Master",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 1
   },
   {
     "examId": "ssc_cgl",
@@ -363,8 +379,12 @@
     "sourceUrls": [
       "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_cgl_2026.pdf"
     ],
-    "sourceNote": "SSC CGL 2026 notice (uploaded 21-05-2026), para 13.8.",
-    "caveats": "Scribe candidates: 80 min (20 min per section)."
+    "sourceNote": "SSC CGL 2026 notice (uploaded 21-05-2026), para 13.8. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 13.8; negative 0.50 (13.8.2)): figures match.",
+    "caveats": "Scribe candidates: 80 min (20 min per section).",
+    "sourceTitle": "SSC Combined Graduate Level Examination 2026 notice",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 1
   },
   {
     "examId": "ssc_chsl",
@@ -410,8 +430,12 @@
     "sourceUrls": [
       "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_chsl_2026.pdf"
     ],
-    "sourceNote": "SSC CHSL 2026 notice (uploaded 07-09-2026), para 13.8.",
-    "caveats": "Scribe candidates: 80 min."
+    "sourceNote": "SSC CHSL 2026 notice (uploaded 07-09-2026), para 13.8. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 13.8; negative 0.50 (13.8.2)): figures match.",
+    "caveats": "Scribe candidates: 80 min.",
+    "sourceTitle": "SSC CHSL Examination 2026 notice",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 1
   },
   {
     "examId": "ssc_mts",
@@ -457,8 +481,12 @@
     "sourceUrls": [
       "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_mts_2025.pdf"
     ],
-    "sourceNote": "SSC MTS & Havaldar 2025 notice (uploaded 26-06-2025), para 14.5.",
-    "caveats": "Two mandatory sessions on the same day, 45 min each (timer is per session, not per section; 60 min each for scribe candidates). No negative marking in Session-I; 1 mark per wrong answer in Session-II. Session-I is qualifying in past cycles (not re-checked here)."
+    "sourceNote": "SSC MTS & Havaldar 2025 notice (uploaded 26-06-2025), para 14.5. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 14.5; a 2026 notice was not found): figures match.",
+    "caveats": "Two mandatory sessions on the same day, 45 min each (timer is per session, not per section; 60 min each for scribe candidates). No negative marking in Session-I; 1 mark per wrong answer in Session-II. Session-I is qualifying in past cycles (not re-checked here).",
+    "sourceTitle": "SSC MTS & Havaldar Examination 2025 notice",
+    "examYear": "2025",
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 1
   },
   {
     "examId": "ssc_gd",
@@ -504,17 +532,21 @@
     "sourceUrls": [
       "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/notice_01122025.pdf"
     ],
-    "sourceNote": "SSC Constable (GD) in CAPFs, SSF & Rifleman (GD) notice, published 01.12.2025, para 12.1.",
-    "caveats": "Part-D is English OR Hindi (candidate's choice)."
+    "sourceNote": "SSC Constable (GD) in CAPFs, SSF & Rifleman (GD) notice, published 01.12.2025, para 12.1. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 12.1; negative 0.25): figures match.",
+    "caveats": "Part-D is English OR Hindi (candidate's choice).",
+    "sourceTitle": "SSC Constable (GD) Examination 2026 notice dated 01.12.2025",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 1
   },
   {
     "examId": "ssc_cpo",
     "name": "SSC CPO (SI in Delhi Police & CAPFs) Paper-I",
     "stage": "Paper-I",
     "verified": true,
-    "durationMinutes": 120,
-    "totalQuestions": 200,
-    "totalMarks": 200,
+    "durationMinutes": 60,
+    "totalQuestions": 100,
+    "totalMarks": 100,
     "marksPerQuestion": 1,
     "negativeMarks": 0.25,
     "sectionalTiming": true,
@@ -522,37 +554,41 @@
       {
         "name": "General Intelligence and Reasoning",
         "subjectId": "reasoning",
-        "questions": 50,
-        "marks": 50,
-        "minutes": 30
+        "questions": 25,
+        "marks": 25,
+        "minutes": 15
       },
       {
         "name": "General Knowledge and General Awareness",
         "subjectId": "general_awareness",
-        "questions": 50,
-        "marks": 50,
-        "minutes": 30
+        "questions": 25,
+        "marks": 25,
+        "minutes": 15
       },
       {
         "name": "Quantitative Aptitude",
         "subjectId": "quant",
-        "questions": 50,
-        "marks": 50,
-        "minutes": 30
+        "questions": 25,
+        "marks": 25,
+        "minutes": 15
       },
       {
         "name": "English Comprehension",
         "subjectId": "english",
-        "questions": 50,
-        "marks": 50,
-        "minutes": 30
+        "questions": 25,
+        "marks": 25,
+        "minutes": 15
       }
     ],
     "sourceUrls": [
-      "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_capf_2025.pdf"
+      "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_capf_2026.pdf"
     ],
-    "sourceNote": "SSC SI in Delhi Police & CAPFs 2025 notice (uploaded 26.09.2025), para 12.1.",
-    "caveats": "2026 CPO notice not checked."
+    "sourceNote": "Read on 2026-12-04, para 12.1 p.15: Paper-I four parts of 25 Q / 25 marks, 1 hour with a sectional timer of 15 minutes per part; para 12.2: 0.25 marks negative per wrong answer in Paper-I.",
+    "caveats": "Changed from the 2025 pattern (200 Q / 2 hours).",
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 2,
+    "examYear": "2026",
+    "sourceTitle": "SSC SI in Delhi Police and CAPFs Examination 2026 notice"
   },
   {
     "examId": "ssc_je",
@@ -591,8 +627,12 @@
     "sourceUrls": [
       "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_je_2026.pdf"
     ],
-    "sourceNote": "SSC JE 2026 notice (uploaded 02.09.2026), para 13.",
-    "caveats": "Engineering section maps to je_civil / je_electrical / je_mechanical depending on the opted part (subjectId null because it varies). Notice also lists Parts D-G (IMD SA, Telecom). Paper-I qualifying; no sectional timer stated. Scribe: 160 min."
+    "sourceNote": "SSC JE 2026 notice (uploaded 02.09.2026), para 13. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 13.1 / 13.10; Paper-I negative 0.25): figures match.",
+    "caveats": "Engineering section maps to je_civil / je_electrical / je_mechanical depending on the opted part (subjectId null because it varies). Notice also lists Parts D-G (IMD SA, Telecom). Paper-I qualifying; no sectional timer stated. Scribe: 160 min.",
+    "sourceTitle": "SSC Junior Engineer Examination 2026 notice",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 1
   },
   {
     "examId": "ssc_steno",
@@ -631,8 +671,12 @@
     "sourceUrls": [
       "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_steno_2026.pdf"
     ],
-    "sourceNote": "SSC Stenographer 2026 notice (uploaded 24 April 2026), para 13.1.",
-    "caveats": "Scribe: 40/40/80 min. Skill test follows (not modelled)."
+    "sourceNote": "SSC Stenographer 2026 notice (uploaded 24 April 2026), para 13.1. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 13.1 / 13.5; negative 0.25): figures match.",
+    "caveats": "Scribe: 40/40/80 min. Skill test follows (not modelled).",
+    "sourceTitle": "SSC Stenographer Grade C & D Examination 2026 notice",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 1
   },
   {
     "examId": "ssc_sp_matric",
@@ -678,8 +722,12 @@
     "sourceUrls": [
       "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_RHQ_2026_phase_xiv.pdf"
     ],
-    "sourceNote": "Advt. No. Phase-XIV/2026/Selection Posts (uploaded 13 April 2026), para 15.1-15.2: one common table for all three levels (separate CBEs).",
-    "caveats": "Difficulty differs by level; the table is identical."
+    "sourceNote": "Advt. No. Phase-XIV/2026/Selection Posts (uploaded 13 April 2026), para 15.1-15.2: one common table for all three levels (separate CBEs). Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 15.1 / 15.2; negative 0.50): figures match.",
+    "caveats": "Difficulty differs by level; the table is identical.",
+    "sourceTitle": "SSC Selection Posts Phase-XIV/2026 notice",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 1
   },
   {
     "examId": "ssc_sp_hsc",
@@ -725,8 +773,12 @@
     "sourceUrls": [
       "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_RHQ_2026_phase_xiv.pdf"
     ],
-    "sourceNote": "Advt. No. Phase-XIV/2026/Selection Posts, para 15.1-15.2.",
-    "caveats": "Same table as other levels."
+    "sourceNote": "Advt. No. Phase-XIV/2026/Selection Posts, para 15.1-15.2. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 15.1 / 15.2; negative 0.50): figures match.",
+    "caveats": "Same table as other levels.",
+    "sourceTitle": "SSC Selection Posts Phase-XIV/2026 notice",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 1
   },
   {
     "examId": "ssc_sp_grad",
@@ -772,8 +824,12 @@
     "sourceUrls": [
       "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_RHQ_2026_phase_xiv.pdf"
     ],
-    "sourceNote": "Advt. No. Phase-XIV/2026/Selection Posts, para 15.1-15.2.",
-    "caveats": "Same table as other levels."
+    "sourceNote": "Advt. No. Phase-XIV/2026/Selection Posts, para 15.1-15.2. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 15.1 / 15.2; negative 0.50): figures match.",
+    "caveats": "Same table as other levels.",
+    "sourceTitle": "SSC Selection Posts Phase-XIV/2026 notice",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 1
   },
   {
     "examId": "ibps_po",
@@ -810,11 +866,16 @@
       }
     ],
     "sourceUrls": [
+      "https://www.ibps.in/wp-content/uploads/Detailed-Notification_CRP-PO-XV.pdf",
       "https://www.ibps.in/wp-content/uploads/Detailed-Notification_CRP-PO-XVI_Final_V1_30.06.2026.pdf"
     ],
-    "sourceNote": "CRP PO/MT-XVI Detailed Notification, D. Structure of Examination (pp. 11-12). Figures as recorded in backend syllabusTrees/bankExams.js (checked 2026-11-27); not re-fetched this session.",
-    "caveats": "Marks per question are unequal across sections (Quant 35 Q/30 marks, Reasoning 35 Q/40 marks). Negative marking 1/4 of the question's marks (standard IBPS rule; not re-read here). Negative marking (1/4) not yet re-read from the official notification — full-length disabled until verified.",
-    "negativeVerified": false
+    "sourceNote": "Read on 2026-12-04 from ibps.in (CRP PO/MT-XV), Section D p.11: English 30 Q/30 marks/20 min, Quantitative Aptitude 35/30/20, Reasoning 35/40/20; 100 Q, 100 marks, 1 hour, separately timed. One fourth or 0.25 of the marks assigned to that question will be deducted as penalty (Section E, Penalty for Wrong Answers).",
+    "caveats": "The CRP PO/MT-XVI (2026) notification also listed was not re-read on this date; figures above are from XV.",
+    "negativeVerified": true,
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 2,
+    "examYear": "2025-26 (CRP PO/MT-XV)",
+    "sourceTitle": "IBPS CRP PO/MT-XV Detailed Notification"
   },
   {
     "examId": "ibps_clerk",
@@ -853,9 +914,13 @@
     "sourceUrls": [
       "https://www.ibps.in/wp-content/uploads/DetailedNotification_CRP_CSA_XV_Final_for_Website_12.9.2025.pdf"
     ],
-    "sourceNote": "CRP CSA-XV Detailed Notification, p. 13. Figures from backend bankExams.js (checked 2026-11-27); not re-fetched this session.",
-    "caveats": "Negative marking 1/4 per wrong answer (standard IBPS rule; not re-read here). Negative marking (1/4) not yet re-read from the official notification — full-length disabled until verified.",
-    "negativeVerified": false
+    "sourceNote": "Read on 2026-12-04 from ibps.in, Section D p.13: English 30/30/20 min, Numerical Ability 35/35/20, Reasoning 35/35/20; 100 Q, 100 marks, 60 min, separately timed. One fourth or 0.25 of the marks assigned to that question will be deducted as penalty (Section E, Penalty for Wrong Answers).",
+    "caveats": "",
+    "negativeVerified": true,
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 2,
+    "examYear": "2026-27 (CRP CSA-XV)",
+    "sourceTitle": "IBPS CRP CSA-XV Detailed Notification"
   },
   {
     "examId": "ibps_rrb_po",
@@ -887,9 +952,13 @@
     "sourceUrls": [
       "https://www.ibps.in/wp-content/uploads/CRP-RRBs-XIV_Final_AD-19.9.25.pdf"
     ],
-    "sourceNote": "CRP RRBs-XIV Detailed Notification, D. Online Examination Structure (pp. 15-16). Figures from backend bankExams.js (checked 2026-11-27).",
-    "caveats": "Composite time 45 min with per-section times as recorded; negative 1/4 (standard rule, not re-read). Negative marking (1/4) not yet re-read from the official notification — full-length disabled until verified.",
-    "negativeVerified": false
+    "sourceNote": "Read on 2026-12-04 from ibps.in, Section D p.15: Reasoning 40 Q/40 marks/25 min, Quantitative Aptitude 40/40/20 min; 80 Q, 80 marks, 45 min. One fourth or 0.25 of the marks assigned to that question will be deducted as penalty (Section E, Penalty for Wrong Answers).",
+    "caveats": "",
+    "negativeVerified": true,
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 2,
+    "examYear": "2025-26 (CRP RRBs-XIV)",
+    "sourceTitle": "IBPS CRP RRBs-XIV Detailed Notification"
   },
   {
     "examId": "ibps_rrb_clerk",
@@ -921,9 +990,13 @@
     "sourceUrls": [
       "https://www.ibps.in/wp-content/uploads/CRP-RRBs-XIV_Final_AD-19.9.25.pdf"
     ],
-    "sourceNote": "CRP RRBs-XIV Detailed Notification (pp. 15-16). Figures from backend bankExams.js (checked 2026-11-27).",
-    "caveats": "Negative 1/4 (standard rule, not re-read). Negative marking (1/4) not yet re-read from the official notification — full-length disabled until verified.",
-    "negativeVerified": false
+    "sourceNote": "Read on 2026-12-04 from ibps.in, Section D p.15: Reasoning 40 Q/40 marks/25 min, Numerical Ability 40/40/20 min; 80 Q, 80 marks, 45 min. One fourth or 0.25 of the marks assigned to that question will be deducted as penalty (Section E, Penalty for Wrong Answers).",
+    "caveats": "",
+    "negativeVerified": true,
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 2,
+    "examYear": "2025-26 (CRP RRBs-XIV)",
+    "sourceTitle": "IBPS CRP RRBs-XIV Detailed Notification"
   },
   {
     "examId": "ibps_so_it",
@@ -962,9 +1035,13 @@
     "sourceUrls": [
       "https://www.ibps.in/wp-content/uploads/Detailed-Notification-CRP-SPL-XV_15.7.25.pdf"
     ],
-    "sourceNote": "CRP SPL-XV Detailed Notification p. 12 (backend notes it was read from a mirror copy because ibps.in failed with an SSL error). Figures from backend bankExams.js.",
-    "caveats": "English is 0.5 marks/question. Mains for IT Officer = Professional Knowledge: 60 Q / 60 marks / 45 min (see next entry). Negative marking (1/4) not yet re-read from the official notification — full-length disabled until verified.",
-    "negativeVerified": false
+    "sourceNote": "Read on 2026-12-04 from ibps.in, Section D p.12 (IT Officer / AFO / HR / Marketing table): English Language 50 Q/25 marks/40 min, Reasoning 50/50/40, Quantitative Aptitude 50/50/40; 150 Q, 125 marks, 2 hours. One fourth or 0.25 of the marks assigned to that question will be deducted as penalty (Section E, Penalty for Wrong Answers).",
+    "caveats": "English carries 0.5 marks per question.",
+    "negativeVerified": true,
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 2,
+    "examYear": "2026-27 (CRP SPL-XV)",
+    "sourceTitle": "IBPS CRP SPL-XV Detailed Notification"
   },
   {
     "examId": "ibps_so_it",
@@ -989,9 +1066,13 @@
     "sourceUrls": [
       "https://www.ibps.in/wp-content/uploads/Detailed-Notification-CRP-SPL-XV_15.7.25.pdf"
     ],
-    "sourceNote": "CRP SPL-XV Detailed Notification p. 12 (mirror copy). Figures from backend bankExams.js.",
-    "caveats": "Negative 1/4 (standard rule, not re-read). Negative marking (1/4) not yet re-read from the official notification — full-length disabled until verified.",
-    "negativeVerified": false
+    "sourceNote": "Read on 2026-12-04 from ibps.in: IT Officer Main = Professional Knowledge 60 Q / 60 marks / 45 min (no descriptive paper for IT Officer). The penalty section applies to both Online Preliminary and Online Main: One fourth or 0.25 of the marks assigned to that question will be deducted as penalty (Section E, Penalty for Wrong Answers).",
+    "caveats": "",
+    "negativeVerified": true,
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 2,
+    "examYear": "2026-27 (CRP SPL-XV)",
+    "sourceTitle": "IBPS CRP SPL-XV Detailed Notification"
   },
   {
     "examId": "ibps_rrb_so_it",
@@ -1009,8 +1090,10 @@
       "https://www.ibps.in/wp-content/uploads/CRP-RRBs-XIV_Final_AD-19.9.25.pdf"
     ],
     "sourceNote": "CRP RRBs-XIV only states a 'Single Level Examination for Officers Scale II and III' followed by a Common Interview; no section table is printed.",
-    "caveats": "Pattern commonly cited by coaching sites (120 Q / 200 marks / 120 min with Professional Knowledge 40 Q) is NOT in the notification; do not treat as official. Negative marking (1/4) not yet re-read from the official notification — full-length disabled until verified.",
-    "negativeVerified": false
+    "caveats": "Pattern commonly cited by coaching sites (120 Q / 200 marks / 120 min with Professional Knowledge 40 Q) is NOT in the notification; do not treat as official. Negative marking (1/4) not yet re-read from the official notification — full-length disabled until verified. Official notification could not be opened on 2026-12-04 (RRB sites: TLS/connection errors) - Pattern Under Verification.",
+    "negativeVerified": false,
+    "verifiedOn": null,
+    "patternVersion": 1
   },
   {
     "examId": "sbi_po",
@@ -1047,11 +1130,15 @@
       }
     ],
     "sourceUrls": [
-      "http://sbi.bank.in/csfile/18062026_1_Detailed_Adv.2026.pdf"
+      "https://sbi.bank.in/documents/77530/57941/18062026_1_Detailed_Adv.2026.pdf/1f1a9532-8a2f-6e59-08a0-616d62a497b1?t=1781759726353"
     ],
-    "sourceNote": "SBI CRPD/PO/2026-27/09 detailed advertisement p. 6. Figures from backend bankExams.js (checked 2026-11-27).",
-    "caveats": "Notification prints 100 marks total but not per-section marks (null). marksPerQuestion=1 inferred from 100 Q/100 marks. Negative 1/4 (standard rule, not re-read). Negative marking (1/4) not yet re-read from the official notification — full-length disabled until verified.",
-    "negativeVerified": false
+    "sourceNote": "Read on 2026-12-04 from sbi.bank.in, para 8 Phase-I: English 40 Q/20 min, Quantitative Aptitude 30/20, Reasoning 30/20; total 100 Q, total maximum marks 100, 1 hour. Penalty: 1/4th of marks assigned to that question will be deducted.",
+    "caveats": "Per-section marks are not printed; 1 mark per question follows from 100 Q / 100 marks.",
+    "negativeVerified": true,
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 2,
+    "examYear": "2026-27 (CRPD/PO/2026-27/09)",
+    "sourceTitle": "SBI PO Detailed Advertisement CRPD/PO/2026-27/09"
   },
   {
     "examId": "sbi_clerk",
@@ -1090,8 +1177,12 @@
     "sourceUrls": [
       "https://sbi.bank.in/webfiles/uploads/files_2627/08/JA_2026_Detailed_Advt_Eng.pdf"
     ],
-    "sourceNote": "SBI JA 2026 detailed advertisement pp. 4-5. Figures from backend bankExams.js (checked 2026-11-27).",
-    "caveats": "Negative 1/4 (standard rule, not re-read). Negative marking (1/4) not yet re-read from the official notification — full-length disabled until verified.",
-    "negativeVerified": false
+    "sourceNote": "Read on 2026-12-04 from sbi.bank.in, Phase-I: English 30 Q/30 marks/20 min, Numerical Ability 35/35/20, Reasoning Ability 35/35/20; 100 Q, 100 marks, 1 hour. \"1/4th of mark assigned for question will be deducted for each wrong answer.\"",
+    "caveats": "",
+    "negativeVerified": true,
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 2,
+    "examYear": "2026-27 (CRPD/CR/2026-27/17)",
+    "sourceTitle": "SBI Junior Associates Detailed Advertisement CRPD/CR/2026-27/17"
   }
 ]

@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 
+import { timingFor, effectiveAnswers, mockClock } from './mockSession.js';
+
 /**
  * Practice sessions, results and saved sets in MongoDB.
  *
@@ -42,6 +44,9 @@ export class PracticeStore {
       questions,
       createdAt: new Date(),
     };
+    // Mock tests: the server owns the clock (startedAt / endsAt), set when the
+    // student's confirmed start creates the session. Practice is unchanged.
+    if (mock) Object.assign(session, timingFor(session.createdAt, session.timeLimitSeconds));
     await this.sessions.insertOne(session);
     return session;
   }
@@ -54,11 +59,20 @@ export class PracticeStore {
    * Autosave of a running mock test (answers, review marks, visited, time
    * left). Ignored once the test is submitted. Returns false if not found.
    */
-  async saveProgress(userId, sessionId, progress) {
+  async saveProgress(userId, sessionId, progress, now = new Date()) {
     if (await this.findResultBySession(userId, sessionId)) return false;
+    const session = await this.sessions.findOne({ _id: sessionId, userId, mock: { $ne: null } });
+    if (!session) return false;
+    let saved = progress;
+    if (session.endsAt) {
+      // Past the deadline (+grace): nothing changes any more; submit uses the last save.
+      if (mockClock(session, now).closed) return 'expired';
+      // Closed / not-yet-open sections keep their server-side answers.
+      saved = { ...progress, answers: effectiveAnswers(session, progress.answers, now) };
+    }
     const { matchedCount } = await this.sessions.updateOne(
       { _id: sessionId, userId, mock: { $ne: null } },
-      { $set: { progress: { ...progress, savedAt: new Date() } } },
+      { $set: { progress: { ...saved, savedAt: now } } },
     );
     return matchedCount > 0;
   }
@@ -73,6 +87,8 @@ export class PracticeStore {
       .toArray();
     for (const s of rows) {
       if (await this.findResultBySession(userId, s._id)) continue;
+      // Server-timed test: returned even when expired so the app can finish (auto-submit) it.
+      if (s.endsAt) return s;
       const left = s.progress?.remainingSeconds ?? s.timeLimitSeconds;
       if (left == null || left > 0) return s;
     }
@@ -279,6 +295,8 @@ export function toPublicSession(s) {
     mock: s.mock ?? null,
     // Saved state of an interrupted mock test (resume).
     progress: s.progress ?? null,
+    // Server clock of a timed mock test (absent for practice / older tests).
+    ...(s.endsAt ? { clock: { ...mockClock(s), serverNow: new Date().toISOString() } } : {}),
     questions: s.questions.map((q) => ({
       id: q.id,
       topicId: q.topicId,

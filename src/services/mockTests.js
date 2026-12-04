@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { findExam, getSyllabus } from './examService.js';
 import { findMockPattern, mockPatterns, subjectMarking } from '../data/examPatterns.js';
 import { toPublicSession } from './practiceStore.js';
+import { negativeMarksOf, ruleAnalysis } from './mockSession.js';
 import { toPublicSet } from './libraryStore.js';
 
 export const MOCK_KINDS = ['full', 'subject', 'chapter', 'custom'];
@@ -49,7 +50,7 @@ export function levelPlan(difficulty, count, mix = MIXED_DISTRIBUTION) {
   return [['easy', easy], ['medium', count - easy - hard], ['hard', hard]].filter(([, n]) => n > 0);
 }
 
-export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports, config, subscription = null }) {
+export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports, config, subscription = null, now = () => new Date(), analyzer = null }) {
   // Learning-only subjects (Computer Networks, Physics, …) are not mock-test sections.
   const subjectsOf = (exam) => (getSyllabus(exam.id)?.subjects ?? []).filter((s) => !s.learningOnly);
   const practiceMarking = { marks: config.practice?.correctMark ?? 1, negative: config.practice?.negativeMark ?? 0.25 };
@@ -185,6 +186,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
     let timeLimitSeconds;
     let sections;
     let patternId = null;
+    let fullMeta = {};
 
     const tag = (q, subject, marking, section = null) => ({
       ...q,
@@ -235,7 +237,16 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
         questions.push(...picked.map((q) => tag(q, subject, { marks: sec.marksPerQuestion, negative: sec.negativePerQuestion }, sec.name)));
       }
       timeLimitSeconds = pattern.durationMinutes * 60;
-      sections = pattern.sections.map((s) => ({ name: s.name, subjectId: s.subjectId, questions: s.questions, minutes: s.minutes }));
+      sections = pattern.sections.map((s) => ({ name: s.name, subjectId: s.subjectId, questions: s.questions, minutes: s.minutes, marksPerQuestion: s.marksPerQuestion, negativePerQuestion: s.negativePerQuestion }));
+      fullMeta = {
+        stage: pattern.stage,
+        // Section timers only where the official pattern has them for every section.
+        sectionalTiming: pattern.sectionalTiming && pattern.sections.every((s) => s.minutes > 0)
+          && pattern.sections.reduce((a, s) => a + s.minutes, 0) === pattern.durationMinutes,
+        patternVersion: pattern.version,
+        totalQuestions: pattern.totalQuestions,
+        source: pattern.source,
+      };
     } else {
       // subject: one subject (all chapters); chapter: chapters of one subject;
       // custom: any subjects and/or chapters.
@@ -304,6 +315,9 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
     const mock = {
       kind: body.kind,
       patternId,
+      // Full-length only: stage, sectional timing, pattern version and sources used (history reproducibility).
+      ...fullMeta,
+      language: body.language,
       difficulty: body.difficulty,
       sections,
       totalMarks: Math.round(questions.reduce((a, q) => a + q.marks, 0) * 100) / 100,
@@ -350,9 +364,50 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
   // ── Autosave / resume ─────────────────────────────────────────────────────
   api.put('/mock/sessions/:sessionId/progress', requireAuth, async (req, res) => {
     const body = ProgressBody.parse(req.body);
-    const ok = await practice.saveProgress(req.user._id, req.params.sessionId, body);
+    const ok = await practice.saveProgress(req.user._id, req.params.sessionId, body, now());
+    if (ok === 'expired') throw httpError(409, 'Time is over for this test. Your last saved answers will be submitted.', 'MOCK_EXPIRED');
     if (!ok) throw httpError(409, 'This test is closed or was not found', 'MOCK_CLOSED');
     res.status(204).end();
+  });
+
+  // ── Post-submit analysis + Quick Revision recommendations ────────────────
+  // Built only from the student's own submitted result. Rule-based always;
+  // an AI summary is added when the server has an analyzer (never required).
+  api.get('/mock/results/:resultId/analysis', requireAuth, async (req, res) => {
+    const result = await practice.findResult(req.user._id, req.params.resultId);
+    if (!result || !result.mockKind) throw httpError(404, 'Mock test result not found');
+    const session = await practice.findSession(req.user._id, result.sessionId);
+    const rules = ruleAnalysis(result, { timeLimitSeconds: session?.timeLimitSeconds ?? null });
+    const recommendations = rules.weakTopics.map((t) => ({
+      topicId: t.topicId,
+      topicName: t.topicName,
+      subjectId: t.subjectId,
+      subjectName: t.subjectName,
+      incorrect: t.incorrect,
+      attempted: t.attempted,
+      accuracy: t.accuracy,
+      reason: t.accuracy === 0 ? 'ALL_WRONG' : 'LOW_ACCURACY',
+    }));
+    let ai = result.mockAnalysis ?? null;
+    if (!ai && analyzer) {
+      try {
+        ai = await analyzer.analyze({ examName: result.examName, overall: rules.overall, subjects: rules.subjects, weakTopics: rules.weakTopics, insights: rules.insights });
+        // Cached on the result (additive field) so the AI is asked once per attempt.
+        await practice.results.updateOne({ _id: result._id, userId: req.user._id }, { $set: { mockAnalysis: ai } });
+      } catch (err) {
+        console.warn(`[mock-analysis] AI unavailable, rule-based only: ${err?.message ?? err}`);
+        ai = null;
+      }
+    }
+    res.json({
+      resultId: result._id,
+      examId: session?.examId ?? null,
+      negativeMarks: negativeMarksOf(result),
+      ...rules,
+      recommendations,
+      ai,
+      source: ai ? 'ai' : 'rules',
+    });
   });
 
   api.get('/mock/sessions/:sessionId', requireAuth, async (req, res) => {

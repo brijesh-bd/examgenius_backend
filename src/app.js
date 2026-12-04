@@ -23,6 +23,7 @@ import { syllabusScope } from './services/outlineGenerator.js';
 import { TopicSummaryStore } from './services/topicSummary.js';
 import { registerNotesStream } from './services/notesStream.js';
 import { registerMockRoutes } from './services/mockTests.js';
+import { effectiveAnswers, mockClock, serverTimeTaken } from './services/mockSession.js';
 import { registerRevisionRoutes } from './services/revisionRoutes.js';
 import { registerCurrentAffairsRoutes } from './services/currentAffairs.js';
 import { registerCaLearningRoutes } from './services/caLearning.js';
@@ -108,6 +109,9 @@ export function createApp({
   caContent = null,
   caGenerator = null,
   caLearnOptions = {},
+  // Full-length mock tests: clock (tests override) and optional AI analysis writer.
+  mockNow = () => new Date(),
+  mockAnalyzer = null,
   logRequests = false,
 }) {
   const app = express();
@@ -841,9 +845,20 @@ export function createApp({
   });
 
   api.post('/practice/:sessionId/submit', requireAuth, async (req, res) => {
-    const body = SubmitBody.parse(req.body);
+    let body = SubmitBody.parse(req.body);
     const session = await practice.findSession(req.user._id, req.params.sessionId);
     if (!session) throw httpError(404, 'Test not found');
+    // Server-timed mock tests (services/mockSession.js): after the deadline or a
+    // closed section, the last answers saved on the server are final, and the
+    // time taken is measured on the server. Practice sessions are unchanged.
+    if (session.mock && session.endsAt) {
+      const now = mockNow();
+      body = {
+        answers: effectiveAnswers(session, body.answers, now),
+        timeTakenSeconds: serverTimeTaken(session, now),
+        autoSubmitted: Boolean(body.autoSubmitted) || mockClock(session, now).expired,
+      };
+    }
     const result = await practice.submit(session, body);
     // Per-question history (unseen-first practice, weak topics); idempotent per submit.
     if (questionHistory && !session.historyRecorded) {
@@ -1437,7 +1452,7 @@ export function createApp({
     if (questionHistory) {
       registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol: bank.bank, practice, history: questionHistory, toPublicSession, weak: config.practice?.weak });
     }
-    registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports: questionReports, config, subscription });
+    registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports: questionReports, config, subscription, now: mockNow, analyzer: mockAnalyzer });
   }
   // Quick Revision (src/services/revisionRoutes.js): shared, validated revision per chapter.
   if (revisionStore && revisionGenerator) {
