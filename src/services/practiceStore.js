@@ -235,6 +235,8 @@ export function scoreSession(session, answers, { correctMark = 1, negativeMark =
       topicName: q.topicName,
       nodeId: q.nodeId ?? null,
       question: q.question,
+      // The same chart / table the student saw (review shows it again).
+      ...(q.visual ? { visual: q.visual } : {}),
       options: q.options,
       correctIndex: q.correctIndex,
       selectedIndex: picked,
@@ -306,6 +308,8 @@ export function toPublicSession(s) {
       ...(q.section ? { section: q.section } : {}),
       ...(q.marks != null ? { marks: q.marks, negative: q.negative ?? 0 } : {}),
       question: q.question,
+      // Chart / table data the question needs (Data Interpretation); absent otherwise.
+      ...(q.visual ? { visual: q.visual } : {}),
       options: q.options,
     })),
   };

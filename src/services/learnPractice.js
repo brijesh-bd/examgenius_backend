@@ -385,5 +385,6 @@ function fromDoc(d) {
     concept: d.concept ?? null,
     tip: d.tip ?? null,
     wrongReasons: d.wrongReasons ?? null,
+    ...(d.visual ? { visual: d.visual } : {}),
   };
 }

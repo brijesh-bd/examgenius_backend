@@ -229,6 +229,11 @@ test('legacy ADMIN_USER_IDS keep admin access', async () => {
   const me = await call('GET', '/auth/me', undefined, t);
   assert.equal(me.body.user.isAdmin, true);
   assert.equal(me.body.user.role, 'admin');
-  assert.equal((await call('GET', '/admin/patterns', undefined, t)).status, 200);
+  const patterns = await call('GET', '/admin/patterns', undefined, t);
+  assert.equal(patterns.status, 200);
+  // Read-only section structure for the Exam Patterns screen.
+  const withSections = patterns.body.items.find((p) => p.sections > 0);
+  assert.equal(withSections.sectionDetails.length, withSections.sections);
+  for (const k of ['name', 'questions', 'marksPerQuestion', 'negativePerQuestion']) assert.ok(k in withSections.sectionDetails[0], k);
   assert.equal((await call('GET', '/admin/users', undefined, t)).status, 403);
 });

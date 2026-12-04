@@ -114,6 +114,8 @@ export function createApp({
   // Full-length mock tests: clock (tests override) and optional AI analysis writer.
   mockNow = () => new Date(),
   mockAnalyzer = null,
+  // Tests only: notes stream knobs ({ waitPollMs, waitMaxMs, heartbeatMs }).
+  notesStreamOptions = null,
   // Collections map from connectDb: enables the admin console API (services/adminAccess.js).
   adminDb = null,
   // Mock Paper Bank (services/paperBank.js); needs adminDb for its admin API.
@@ -1260,6 +1262,9 @@ export function createApp({
     notesCache,
     toPublicNote,
     aiErrorInfo,
+    // Cross-server lease: one AI generation per shared notes key even with several backends.
+    leases: sectionJobs ?? null,
+    ...(notesStreamOptions ?? {}),
   });
 
   async function conceptNotes(req, res, exam, body) {

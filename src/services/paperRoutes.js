@@ -15,6 +15,8 @@ const STATUS_OF = {
   INSUFFICIENT_QUESTIONS: 409,
   PATTERN_UNAVAILABLE: 409,
   NO_REPLACEMENT: 409,
+  WARNINGS_NOT_ACKNOWLEDGED: 409,
+  VERSION_ALREADY_PUBLISHED: 409,
 };
 
 const Mix = z.object({ easy: z.number().min(0).max(1), medium: z.number().min(0).max(1), hard: z.number().min(0).max(1) });
@@ -64,16 +66,22 @@ export function registerPaperRoutes(api, { requireAuth, httpError, adminIds, pap
   }));
 
   api.post('/admin/papers/:id/review', requireAuth, can, wrap(async (req, res) => {
-    const body = z.object({ action: z.enum(['approve', 'reject']), comment: z.string().trim().max(500).optional() }).parse(req.body);
+    const body = z.object({
+      action: z.enum(['approve', 'reject']),
+      comment: z.string().trim().max(500).optional(),
+      // Warning codes the reviewer saw and accepts (required when the paper has warnings).
+      acknowledgeWarnings: z.array(z.string().max(60)).max(30).optional(),
+    }).parse(req.body);
     if (body.action === 'reject' && !body.comment) throw httpError(400, 'Give a reason for rejecting the paper', 'COMMENT_REQUIRED');
     const p = body.action === 'approve'
-      ? await papers.approve(req.params.id, req.user._id, body.comment ?? null)
+      ? await papers.approve(req.params.id, req.user._id, body.comment ?? null, { acknowledgeWarnings: body.acknowledgeWarnings ?? [] })
       : await papers.reject(req.params.id, req.user._id, body.comment);
     res.json(full(p));
   }));
 
   api.post('/admin/papers/:id/publish', requireAuth, can, wrap(async (req, res) => {
-    res.json(full(await papers.publish(req.params.id, req.user._id)));
+    const body = z.object({ acknowledgeWarnings: z.array(z.string().max(60)).max(30).optional() }).parse(req.body ?? {});
+    res.json(full(await papers.publish(req.params.id, req.user._id, { acknowledgeWarnings: body.acknowledgeWarnings ?? [] })));
   }));
 
   api.post('/admin/papers/:id/unpublish', requireAuth, can, wrap(async (req, res) => {

@@ -18,7 +18,8 @@
     "syllabus-backup": "node scripts/syllabus-backup.js",
     "bank-moderation": "node scripts/bank-moderation.js",
     "bank-exam-mapping": "node scripts/bank-exam-mapping.js",
-    "provision-super-admin": "node scripts/provision-super-admin.js"
+    "provision-super-admin": "node scripts/provision-super-admin.js",
+    "visual-audit": "node scripts/visual-audit.js"
   },
   "type": "module",
   "dependencies": {

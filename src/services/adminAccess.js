@@ -161,6 +161,8 @@ export function registerAdminRoutes(api, { requireAuth, httpError, db, adminIds 
           examId: e.id, examName: e.name, categoryId: e.categoryId, patternId: p.id, stage: p.stage,
           totalQuestions: p.totalQuestions, totalMarks: p.totalMarks, durationMinutes: p.durationMinutes,
           sectionalTiming: p.sectionalTiming, sections: p.sections.length, version: p.version,
+          // Read-only section structure for the admin Exam Patterns screen (additive).
+          sectionDetails: p.sections.map((s) => ({ name: s.name, subjectName: s.subjectName, questions: s.questions, marksPerQuestion: s.marksPerQuestion, negativePerQuestion: s.negativePerQuestion, minutes: s.minutes })),
           verified: p.verified, available: p.available, unavailableReason: p.unavailableReason,
           verifiedOn: p.source.verifiedOn, examYear: p.source.examYear, sourceUrls: p.source.urls,
         }));

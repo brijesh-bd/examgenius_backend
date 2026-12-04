@@ -22,7 +22,7 @@ import crypto from 'node:crypto';
 import { findExam, getSyllabus } from './examService.js';
 import { findMockPattern, mockPatterns } from '../data/examPatterns.js';
 import { examCatalog } from '../data/examCatalog.js';
-import { qualityIssues, textKey } from './questionBank.js';
+import { qualityIssues, questionKey } from './questionBank.js';
 import { checkAnswerConsistency } from './questionGenerator.js';
 
 export const PAPER_STATUSES = ['failed', 'pending_review', 'approved', 'published', 'unpublished', 'rejected'];
@@ -50,6 +50,12 @@ export const DEFAULT_GLOBAL_CONFIG = {
 };
 const LOCK_MS = 15 * 60_000;
 const RETRY_DELAY_MS = 5 * 60_000;
+/**
+ * Largest share of a paper that may come from other live papers of the same
+ * exam stage + language. Generation never goes above it (it fails instead),
+ * and validation warns (OVERLAP) above it — one figure for both.
+ */
+export const MAX_SHARED = 0.3;
 
 export class PaperError extends Error {
   constructor(code, message, details = null) {
@@ -84,7 +90,7 @@ const issue = (code, message, extra = {}) => ({ code, message, ...extra });
  * the inputs: errors block approval / publication; warnings need a human
  * look and always block auto-publish.
  */
-export function validatePaper(paper, { pattern, subjects, bankState = new Map(), otherPapers = [], mix = DEFAULT_MIX }) {
+export function validatePaper(paper, { pattern, subjects, bankState = new Map(), otherPapers = [], previous = null, mix = DEFAULT_MIX }) {
   const errors = [];
   const warnings = [];
   const qs = paper.questions ?? [];
@@ -130,7 +136,7 @@ export function validatePaper(paper, { pattern, subjects, bankState = new Map(),
     }
     if (seenIds.has(q.bankId)) errors.push(issue('DUPLICATE_QUESTION', `Q${index + 1} repeats Q${seenIds.get(q.bankId) + 1}.`, { index }));
     else seenIds.set(q.bankId, index);
-    const key = textKey(q.question);
+    const key = questionKey(q);
     if (seenText.has(key) && seenText.get(key) !== index) errors.push(issue('DUPLICATE_TEXT', `Q${index + 1} has the same text as Q${seenText.get(key) + 1}.`, { index }));
     else seenText.set(key, index);
     const b = bankState.get(q.bankId);
@@ -151,11 +157,21 @@ export function validatePaper(paper, { pattern, subjects, bankState = new Map(),
   const ai = qs.filter((q) => q.aiGenerated).length;
   if (ai) warnings.push(issue('AI_GENERATED', `${ai} question(s) were written by AI for this paper. Check their answer keys and explanations.`));
 
-  // Overlap with other live papers of the same exam stage and language.
-  const mine = new Set(qs.map((q) => q.bankId));
+  // Overlap with other live papers of the same exam stage and language, by
+  // bank id OR normalised text (the same question stored twice still counts).
+  // Versions of THIS paper (same number) share questions by design: they are
+  // compared separately below, never reported as a different paper.
+  const ids = new Set(qs.map((q) => q.bankId));
+  const texts = new Set(qs.map((q) => questionKey(q)));
+  const same = (q) => ids.has(q.bankId) || texts.has(questionKey(q));
   for (const other of otherPapers) {
-    const shared = (other.questions ?? []).filter((q) => mine.has(q.bankId)).length;
-    if (qs.length && shared / qs.length > 0.3) warnings.push(issue('OVERLAP', `${shared} questions are also in "${other.title}".`, { paperId: other._id }));
+    if (paper.number != null && other.number === paper.number) continue;
+    const shared = (other.questions ?? []).filter(same).length;
+    if (qs.length && shared / qs.length > MAX_SHARED) warnings.push(issue('OVERLAP', `${shared} questions are also in "${other.title}".`, { paperId: other._id }));
+  }
+  // A new version that changes nothing is a duplicate of its predecessor.
+  if (previous?.questions?.length === qs.length && previous.questions.every((q, i) => q.bankId === qs[i].bankId)) {
+    warnings.push(issue('SAME_AS_PREVIOUS_VERSION', `This version has exactly the same questions as "${previous.title}". Replace questions before approving, or keep the earlier version.`, { paperId: previous._id }));
   }
 
   return {
@@ -323,7 +339,10 @@ export class PaperBank {
   // ── Generation ────────────────────────────────────────────────────────────
 
   async #liveIn(scope, exceptId = null) {
-    return this.papers.find({ scope, status: { $in: LIVE }, ...(exceptId ? { _id: { $ne: exceptId } } : {}) }, { projection: { title: 1, 'questions.bankId': 1 } }).toArray();
+    return this.papers.find(
+      { scope, status: { $in: LIVE }, ...(exceptId ? { _id: { $ne: exceptId } } : {}) },
+      { projection: { title: 1, number: 1, version: 1, 'questions.bankId': 1, 'questions.question': 1 } },
+    ).toArray();
   }
 
   async #bankState(bankIds) {
@@ -339,15 +358,19 @@ export class PaperBank {
       subjects: exam ? mockSubjects(exam) : new Map(),
       bankState: await this.#bankState((paper.questions ?? []).map((q) => q.bankId)),
       otherPapers: await this.#liveIn(paper.scope, paper._id),
+      previous: paper.supersedes ? await this.papers.findOne({ _id: paper.supersedes }, { projection: { title: 1, 'questions.bankId': 1 } }) : null,
       mix: cfg.difficultyMix,
     });
   }
 
   /**
-   * Picks approved questions section by section (preferring questions not in
-   * other live papers of this scope); tops the bank up with AI only for a
-   * short section, when [allowAi], within the monthly budget (reserved
-   * atomically before the AI call). Throws INSUFFICIENT_QUESTIONS.
+   * Picks approved questions section by section:
+   *   1. questions in NO other live paper of this exam stage + language;
+   *   2. if a section is short and [allowAi]: AI writes new questions into the
+   *      shared bank (monthly budget reserved atomically) and 1. runs again;
+   *   3. only then questions already in other papers, at most MAX_SHARED of
+   *      the whole paper (so no two papers can be near-duplicates).
+   * Still short → INSUFFICIENT_QUESTIONS explaining unused vs shared counts.
    */
   async assemble({ exam, pattern, language, mix, allowAi = false, aiCounter = { n: 0 } }) {
     const subjects = mockSubjects(exam);
@@ -357,19 +380,22 @@ export class PaperBank {
     const aiIds = new Set();
     const aiStart = aiCounter.n;
     const short = [];
+    const shareCap = Math.floor(pattern.totalQuestions * MAX_SHARED);
+    let shared = 0;
 
     for (const sec of pattern.sections) {
       const subject = subjects.get(sec.subjectId);
       const topicIds = subject.topics.map((t) => t.id);
       const topicName = new Map(subject.topics.map((t) => [t.id, t.name]));
+      // Unused questions only (other live papers are excluded outright).
       const pickSection = async () => {
         const picked = [];
-        const exclude = () => [...questions.map((q) => q.bankId), ...picked.map((q) => q.bankId)];
+        const exclude = () => [...usedElsewhere, ...questions.map((q) => q.bankId), ...picked.map((q) => q.bankId)];
         for (const [level, n] of splitByMix(sec.questions, mix)) {
-          picked.push(...(await this.bank.pickEligible({ topicIds, difficulty: level, language, count: n, excludeIds: exclude(), seenIds: usedElsewhere, examId: exam.id })));
+          picked.push(...(await this.bank.pickEligible({ topicIds, difficulty: level, language, count: n, excludeIds: exclude(), examId: exam.id })));
         }
         if (picked.length < sec.questions) {
-          picked.push(...(await this.bank.pickEligible({ topicIds, language, count: sec.questions - picked.length, excludeIds: exclude(), seenIds: usedElsewhere, examId: exam.id })));
+          picked.push(...(await this.bank.pickEligible({ topicIds, language, count: sec.questions - picked.length, excludeIds: exclude(), examId: exam.id })));
         }
         return picked;
       };
@@ -395,7 +421,20 @@ export class PaperBank {
           picked = await pickSection();
         }
       }
-      if (picked.length < sec.questions) short.push({ section: sec.name, subjectId: sec.subjectId, needed: sec.questions, available: picked.length });
+      const unused = picked.length;
+      // Last resort: questions already in other papers, within the paper-wide cap.
+      if (picked.length < sec.questions && shared < shareCap) {
+        const take = Math.min(sec.questions - picked.length, shareCap - shared);
+        const reuse = await this.bank.pickEligible({
+          topicIds, language, count: take, examId: exam.id,
+          excludeIds: [...questions.map((q) => q.bankId), ...picked.map((q) => q.bankId)],
+        });
+        shared += reuse.length;
+        picked.push(...reuse);
+      }
+      if (picked.length < sec.questions) {
+        short.push({ section: sec.name, subjectId: sec.subjectId, needed: sec.questions, unused, sharedAllowed: picked.length - unused });
+      }
       questions.push(
         ...picked.slice(0, sec.questions).map(({ id: _id, validation: _v, ...q }) => ({
           ...q,
@@ -410,8 +449,23 @@ export class PaperBank {
       );
     }
     const aiUsed = aiCounter.n - aiStart;
-    if (short.length) throw new PaperError('INSUFFICIENT_QUESTIONS', `Not enough approved questions for ${short.map((s) => s.section).join(', ')}.`, { sections: short, aiQuestions: aiUsed });
-    return { questions, aiQuestions: aiUsed };
+    if (short.length) {
+      const detail = short
+        .map((s) => `${s.section}: needs ${s.needed}, ${s.unused} unused approved${s.sharedAllowed ? ` + ${s.sharedAllowed} shared with other papers` : ''}`)
+        .join('; ');
+      throw new PaperError(
+        'INSUFFICIENT_QUESTIONS',
+        `Not enough unique approved questions for a new paper (at most ${Math.round(MAX_SHARED * 100)}% may repeat other papers). ${detail}. Add or approve more questions${allowAi ? '' : ', or allow AI top-up'}.`,
+        { sections: short, aiQuestions: aiUsed, maxSharedPercent: Math.round(MAX_SHARED * 100) },
+      );
+    }
+    return {
+      questions,
+      // Questions the AI wrote during this run (budget) vs. AI questions IN the paper.
+      aiQuestions: aiUsed,
+      aiInPaper: questions.filter((q) => q.aiGenerated).length,
+      sharedQuestions: shared,
+    };
   }
 
   async #nextNumber(scope) {
@@ -430,7 +484,7 @@ export class PaperBank {
     if (!pattern.languages.includes(language)) throw new PaperError('LANGUAGE_UNSUPPORTED', `This exam pattern has no ${language} paper.`);
     const scope = scopeOf(pattern.id, language);
     const cfg = await this.scopeConfig(scope);
-    const { questions, aiQuestions } = await this.assemble({ exam, pattern, language, mix: cfg.difficultyMix, allowAi, aiCounter });
+    const { questions, aiQuestions, aiInPaper, sharedQuestions } = await this.assemble({ exam, pattern, language, mix: cfg.difficultyMix, allowAi, aiCounter });
     const number = await this.#nextNumber(scope);
     const now = this.now();
     const paper = {
@@ -454,7 +508,8 @@ export class PaperBank {
       sections: pattern.sections.map((s) => ({ name: s.name, subjectId: s.subjectId, subjectName: s.subjectName, questions: s.questions, minutes: s.minutes, marksPerQuestion: s.marksPerQuestion, negativePerQuestion: s.negativePerQuestion })),
       source: pattern.source,
       questions,
-      origin: { jobId, trigger, aiQuestions, bankQuestions: questions.length - aiQuestions },
+      // aiQuestions = AI-written questions IN this paper; aiWritten = what the AI wrote during the run (budget).
+      origin: { jobId, trigger, aiQuestions: aiInPaper, aiWritten: aiQuestions, bankQuestions: questions.length - aiInPaper, sharedQuestions },
       createdAt: now,
       updatedAt: now,
       history: [{ at: now, by: actorId, action: 'generated' }],
@@ -524,21 +579,66 @@ export class PaperBank {
     return { ...p, ...set };
   }
 
-  async approve(id, actorId, comment = null) {
+  /**
+   * Warnings never block silently and never pass silently: the reviewer must
+   * acknowledge the current warnings (the list they saw) to go ahead.
+   */
+  #needsAck(p, acknowledged, already = []) {
+    const open = p.validation.warnings.filter((w) => !already.includes(w.code));
+    if (!open.length) return [];
+    const ack = new Set(acknowledged ?? []);
+    const missing = open.filter((w) => !ack.has(w.code));
+    if (missing.length) {
+      throw new PaperError(
+        'WARNINGS_NOT_ACKNOWLEDGED',
+        `Review these warnings first: ${missing.map((w) => w.message).join(' ')}`,
+        { warnings: missing },
+      );
+    }
+    return open.map((w) => w.code);
+  }
+
+  async approve(id, actorId, comment = null, { acknowledgeWarnings = [] } = {}) {
     const p = await this.revalidate(id);
     if (!p.validation.passed) throw new PaperError('VALIDATION_FAILED', 'Fix the validation errors before approving.', { errors: p.validation.errors });
-    return this.#transition(id, ['pending_review'], { status: 'approved', reviewedAt: this.now(), reviewedBy: actorId, reviewComment: comment }, 'approved', actorId, comment);
+    if (p.status !== 'pending_review') throw new PaperError('BAD_STATUS', `A ${p.status.replace('_', ' ')} paper cannot be approved.`);
+    const acked = this.#needsAck(p, acknowledgeWarnings);
+    return this.#transition(
+      id,
+      ['pending_review'],
+      { status: 'approved', reviewedAt: this.now(), reviewedBy: actorId, reviewComment: comment, acknowledgedWarnings: acked },
+      'approved',
+      actorId,
+      acked.length ? `warnings acknowledged: ${acked.join(', ')}${comment ? ` — ${comment}` : ''}` : comment,
+    );
   }
 
   async reject(id, actorId, comment) {
     return this.#transition(id, ['pending_review', 'approved', 'failed'], { status: 'rejected', reviewedAt: this.now(), reviewedBy: actorId, reviewComment: comment }, 'rejected', actorId, comment);
   }
 
-  async publish(id, actorId) {
+  async publish(id, actorId, { acknowledgeWarnings = [] } = {}) {
     const p = await this.revalidate(id);
     if (!['approved', 'unpublished'].includes(p.status)) throw new PaperError('BAD_STATUS', 'Only an approved paper can be published.');
     if (!p.validation.passed) throw new PaperError('VALIDATION_FAILED', 'This paper no longer passes validation (e.g. a question was rejected). Create a new version.', { errors: p.validation.errors });
-    return this.#transition(id, ['approved', 'unpublished'], { status: 'published', publishedAt: this.now(), publishedBy: actorId }, 'published', actorId);
+    // Students must never get two versions of the same paper at once.
+    const sibling = await this.papers.findOne(
+      { scope: p.scope, number: p.number, status: 'published', _id: { $ne: p._id } },
+      { projection: { title: 1, version: 1 } },
+    );
+    if (sibling) {
+      throw new PaperError('VERSION_ALREADY_PUBLISHED', `"${sibling.title}" (v${sibling.version}) is already published. Unpublish it first, then publish this version.`, { paperId: sibling._id });
+    }
+    // Warnings that appeared AFTER approval (e.g. a new overlapping paper) need a fresh look.
+    const acked = this.#needsAck(p, acknowledgeWarnings, p.acknowledgedWarnings ?? []);
+    return this.#transition(
+      id,
+      ['approved', 'unpublished'],
+      { status: 'published', publishedAt: this.now(), publishedBy: actorId, ...(acked.length ? { acknowledgedWarnings: [...new Set([...(p.acknowledgedWarnings ?? []), ...acked])] } : {}) },
+      'published',
+      actorId,
+      acked.length ? `new warnings acknowledged: ${acked.join(', ')}` : null,
+    );
   }
 
   /** Students can no longer START it; attempts in progress keep their own copy. */
@@ -566,7 +666,7 @@ export class PaperBank {
       const d = await this.bankCol.findOne({ _id: bankId, status: 'approved', language: p.language, topicId: { $in: topicIds }, examIds: p.examId });
       if (!d) throw new PaperError('BAD_REPLACEMENT', 'That question is not an approved question of this section and language.');
       if (inPaper.includes(bankId)) throw new PaperError('BAD_REPLACEMENT', 'That question is already in the paper.');
-      next = { bankId: d._id, topicId: d.topicId, subjectId: d.subjectId ?? null, nodeId: d.nodeId ?? null, difficulty: d.difficulty, question: d.question, options: d.options, correctIndex: d.correctIndex, explanation: d.explanation, formula: d.formula, steps: d.steps, concept: d.concept, tip: d.tip, wrongReasons: d.wrongReasons };
+      next = { bankId: d._id, topicId: d.topicId, subjectId: d.subjectId ?? null, nodeId: d.nodeId ?? null, difficulty: d.difficulty, question: d.question, options: d.options, correctIndex: d.correctIndex, explanation: d.explanation, formula: d.formula, steps: d.steps, concept: d.concept, tip: d.tip, wrongReasons: d.wrongReasons, visual: d.visual ?? null };
     } else {
       const live = await this.#liveIn(p.scope, p._id);
       const usedElsewhere = live.flatMap((x) => x.questions.map((q) => q.bankId));
@@ -616,7 +716,7 @@ export class PaperBank {
       title: p.title.replace(/ \(v\d+\)$/, '') + ` (v${(latest?.version ?? p.version) + 1})`,
       createdAt: now,
       updatedAt: now,
-      reviewedAt: null, reviewedBy: null, reviewComment: null, publishedAt: null, publishedBy: null, autoPublished: false,
+      reviewedAt: null, reviewedBy: null, reviewComment: null, publishedAt: null, publishedBy: null, autoPublished: false, acknowledgedWarnings: [], unpublishedAt: null,
       history: [{ at: now, by: actorId, action: 'new_version', note: `from ${p._id}` }],
       origin: { ...p.origin, trigger: 'new_version' },
     };

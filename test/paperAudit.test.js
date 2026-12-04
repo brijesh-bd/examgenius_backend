@@ -481,9 +481,12 @@ test('status changes are race-safe: parallel publish / approve succeed once', as
   const { job } = await papers.enqueue({ patternId: pattern.id, language: 'en', count: 1 });
   await papers.runJobs();
   const id = (await db.mockPaperJobs.findOne({ _id: job._id })).produced[0];
-  const appr = await Promise.allSettled(Array.from({ length: 4 }, () => another().approve(id, 'test')));
+  // This test is about races, not warnings: accept whatever the random pick produced.
+  const ack = (await papers.get(id)).validation.warnings.map((w) => w.code);
+  const appr = await Promise.allSettled(Array.from({ length: 4 }, () => another().approve(id, 'test', null, { acknowledgeWarnings: ack })));
   assert.equal(appr.filter((r) => r.status === 'fulfilled').length, 1);
-  const pub = await Promise.allSettled(Array.from({ length: 4 }, () => another().publish(id, 'test')));
+  const ack2 = (await papers.get(id)).validation.warnings.map((w) => w.code);
+  const pub = await Promise.allSettled(Array.from({ length: 4 }, () => another().publish(id, 'test', { acknowledgeWarnings: ack2 })));
   assert.equal(pub.filter((r) => r.status === 'fulfilled').length, 1);
   const p = await db.mockPapers.findOne({ _id: id });
   assert.equal(p.history.filter((h) => h.action === 'published').length, 1);

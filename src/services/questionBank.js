@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 
+import { normalizeVisual, visualHash, visualIssues } from './questionVisual.js';
+
 /**
  * Node ids a concept-scoped request may use: the selected leaf (direct) plus
  * the ancestors of that leaf (inherited — questions tagged to its subtopic,
@@ -140,7 +142,7 @@ export class QuestionBank {
   async #add(questions, { examId, language, model, subjectOf, examsOf, stage, pools = null }) {
     const now = new Date();
     // Near-duplicates: same question text in the same language (options may differ).
-    const keys = questions.map((q) => textKey(q.question));
+    const keys = questions.map((q) => questionKey(q));
     const twins = new Map(
       (await this.bank
         .find({ language, textKey: { $in: keys } }, { projection: { textKey: 1 } })
@@ -296,6 +298,16 @@ export function textKey(text) {
 }
 
 /**
+ * Near-duplicate key of a whole question: its text, plus its chart / table
+ * when it has one ("Study the bar graph…" with different data is a different
+ * question). Unchanged for questions without a visual.
+ */
+export function questionKey(q) {
+  const v = visualHash(q?.visual);
+  return v ? `${textKey(q.question)} #v${v}` : textKey(q?.question);
+}
+
+/**
  * Structural quality checks run before a question can be shared. Content
  * correctness was already checked by the generator (validation.status).
  */
@@ -316,6 +328,8 @@ export function qualityIssues(q, language) {
   const deva = (text.match(/[ऀ-ॿ]/g) ?? []).length;
   if (language === 'hi' && deva === 0) issues.push('language_mismatch');
   if (language === 'en' && deva > text.length / 3) issues.push('language_mismatch');
+  // Charts / tables: valid data, used by the solution; never a reference to a missing graph.
+  issues.push(...visualIssues(q));
   return issues;
 }
 
@@ -340,16 +354,22 @@ function bankDoc(q, { examId, language, model, now }) {
       concept: q.concept ?? null,
       tip: q.tip ?? null,
       wrongReasons: q.wrongReasons ?? null,
+      // Chart / table data (only when the question has one; validated shape).
+      ...(normalizeVisual(q.visual).visual ? { visual: normalizeVisual(q.visual).visual } : {}),
       createdAt: now,
   };
 }
 
-/** Same question text + options in the same language = same question. */
+/**
+ * Same question text + options (+ chart / table data) in the same language =
+ * same question. Questions without a visual keep their original fingerprint.
+ */
 export function fingerprint(language, q) {
   const norm = (s) => String(s).toLowerCase().replace(/\s+/g, ' ').trim();
+  const v = visualHash(q.visual);
   return crypto
     .createHash('sha256')
-    .update([language, norm(q.question), ...q.options.map(norm).sort()].join('|'))
+    .update([language, norm(q.question), ...q.options.map(norm).sort(), ...(v ? [`visual:${v}`] : [])].join('|'))
     .digest('hex');
 }
 
@@ -371,6 +391,7 @@ function fromBankDoc(d) {
     concept: d.concept,
     tip: d.tip,
     wrongReasons: d.wrongReasons,
+    visual: d.visual ?? null,
   };
 }
 
