@@ -42,6 +42,16 @@ export class SectionJobs {
     }
   }
 
+  /**
+   * Keeps a held lease alive during a long generation (heartbeat). Returns
+   * false if the lease was lost (expired and taken by someone else).
+   */
+  async renew(key, owner) {
+    const until = new Date(this.now().getTime() + JOB_LEASE_MS);
+    const r = await this.jobs.updateOne({ _id: key, owner, state: 'generating' }, { $set: { leaseUntil: until } });
+    return r.matchedCount === 1;
+  }
+
   /** Releases the lease with the outcome. */
   async finish(key, owner, { state, error = null, missing = null, repairAttempts = 0 }) {
     await this.jobs.updateOne(

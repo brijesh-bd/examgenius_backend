@@ -10,7 +10,9 @@ import { z } from 'zod';
 import { findExam, getSyllabus } from './examService.js';
 import { findMockPattern, mockPatterns, subjectMarking } from '../data/examPatterns.js';
 import { toPublicSession } from './practiceStore.js';
+import { mockClock, negativeMarksOf, ruleAnalysis } from './mockSession.js';
 import { toPublicSet } from './libraryStore.js';
+import { resolvePattern } from './paperBank.js';
 
 export const MOCK_KINDS = ['full', 'subject', 'chapter', 'custom'];
 /** Default level mix for "mixed" tests (configurable per call site). */
@@ -22,6 +24,8 @@ const StartBody = z.object({
   examId: z.string().max(60),
   kind: z.enum(MOCK_KINDS),
   patternId: z.string().max(80).optional(),
+  // Published paper from the Mock Paper Bank (full-length only).
+  paperId: z.string().max(80).optional(),
   subjectIds: z.array(z.string().max(60)).max(20).default([]),
   topicIds: z.array(z.string().max(120)).max(100).default([]),
   difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('mixed'),
@@ -49,7 +53,7 @@ export function levelPlan(difficulty, count, mix = MIXED_DISTRIBUTION) {
   return [['easy', easy], ['medium', count - easy - hard], ['hard', hard]].filter(([, n]) => n > 0);
 }
 
-export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports, config, subscription = null }) {
+export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports, config, subscription = null, now = () => new Date(), analyzer = null, papers = null }) {
   // Learning-only subjects (Computer Networks, Physics, …) are not mock-test sections.
   const subjectsOf = (exam) => (getSyllabus(exam.id)?.subjects ?? []).filter((s) => !s.learningOnly);
   const practiceMarking = { marks: config.practice?.correctMark ?? 1, negative: config.practice?.negativeMark ?? 0.25 };
@@ -110,12 +114,16 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
         ),
       })),
     );
+    const paperRows = await publishedPapers(exam, q.language, req.user._id);
     const patterns = mockPatterns(exam).map((p) => ({
       ...p,
       sections: p.sections.map((sec) => {
         const subject = subjectRows.find((s) => s.id === sec.subjectId);
         return { ...sec, available: subject?.available.total ?? 0 };
       }),
+      // Published papers (Mock Paper Bank) with this student's attempt status.
+      // A pattern that became unverified hides its papers.
+      papers: p.available ? paperRows.filter((x) => x.patternId === p.id && x.patternVersion === p.version) : [],
     }));
     const active = await practice.findActiveMock(req.user._id, exam.id);
     const history = await library.listSets(req.user._id, {
@@ -136,6 +144,41 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
       recentTotal: history.total,
     });
   });
+
+  /**
+   * Published papers of an exam + language, each with the student's latest
+   * attempt: not_attempted | in_progress | expired (time over, not yet
+   * submitted — the app auto-submits it) | completed.
+   */
+  async function publishedPapers(exam, language, userId) {
+    if (!papers) return [];
+    const rows = [];
+    for (const p of mockPatterns(exam)) rows.push(...(await papers.published(p.id, language)));
+    if (!rows.length) return [];
+    const sessions = await practice.sessions
+      .find({ userId, 'mock.paperId': { $in: rows.map((r) => r._id) } }, { projection: { questions: 0 } })
+      .sort({ createdAt: -1 })
+      .toArray();
+    const at = now();
+    const out = [];
+    for (const r of rows) {
+      const mine = sessions.filter((s) => s.mock.paperId === r._id);
+      let attempt = { status: 'not_attempted', attempts: 0, completed: 0, sessionId: null, resultId: null };
+      if (mine.length) {
+        const latest = mine[0];
+        const result = await practice.findResultBySession(userId, latest._id);
+        const done = await practice.results.countDocuments({ userId, sessionId: { $in: mine.map((s) => s._id) } });
+        const status = result ? 'completed' : mockClock(latest, at).expired ? 'expired' : 'in_progress';
+        attempt = { status, attempts: mine.length, completed: done, sessionId: latest._id, resultId: result?._id ?? null };
+      }
+      out.push({
+        id: r._id, patternId: r.patternId, patternVersion: r.patternVersion, title: r.title, number: r.number, version: r.version,
+        stage: r.stage, language: r.language, totalQuestions: r.totalQuestions, totalMarks: r.totalMarks,
+        durationMinutes: r.durationMinutes, sectionalTiming: r.sectionalTiming, publishedAt: r.publishedAt, attempt,
+      });
+    }
+    return out;
+  }
 
   // ── Start ─────────────────────────────────────────────────────────────────
   const inflight = new Map();
@@ -185,6 +228,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
     let timeLimitSeconds;
     let sections;
     let patternId = null;
+    let fullMeta = {};
 
     const tag = (q, subject, marking, section = null) => ({
       ...q,
@@ -196,7 +240,38 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
       negative: marking.negative,
     });
 
-    if (body.kind === 'full') {
+    if (body.paperId) {
+      // Published paper: every student gets the same frozen questions, in
+      // their own session (own answers, clock and result).
+      if (body.kind !== 'full') throw httpError(400, 'A paper is a full-length test', 'BAD_KIND');
+      const paper = papers ? await papers.get(body.paperId) : null;
+      if (!paper || paper.status !== 'published' || paper.examId !== exam.id) {
+        throw httpError(404, 'This mock test is not available any more.', 'PAPER_UNAVAILABLE');
+      }
+      const { pattern } = resolvePattern(paper.patternId);
+      if (!pattern?.available || pattern.version !== paper.patternVersion) {
+        throw Object.assign(
+          httpError(409, 'A verified full-length pattern is not available for this exam yet.', 'PATTERN_UNAVAILABLE'),
+          { details: { reason: pattern?.unavailableReason ?? 'PATTERN_CHANGED' } },
+        );
+      }
+      patternId = paper.patternId;
+      body.language = paper.language;
+      questions = paper.questions.map(({ aiGenerated: _a, ...q }) => q);
+      timeLimitSeconds = paper.durationMinutes * 60;
+      sections = paper.sections.map((s) => ({ name: s.name, subjectId: s.subjectId, questions: s.questions, minutes: s.minutes, marksPerQuestion: s.marksPerQuestion, negativePerQuestion: s.negativePerQuestion }));
+      fullMeta = {
+        stage: paper.stage,
+        sectionalTiming: paper.sectionalTiming && paper.sections.every((s) => s.minutes > 0)
+          && paper.sections.reduce((a, s) => a + s.minutes, 0) === paper.durationMinutes,
+        patternVersion: paper.patternVersion,
+        totalQuestions: paper.totalQuestions,
+        source: paper.source,
+        paperId: paper._id,
+        paperVersion: paper.version,
+        paperTitle: paper.title,
+      };
+    } else if (body.kind === 'full') {
       const pattern = body.patternId ? findMockPattern(exam, body.patternId) : mockPatterns(exam).find((p) => p.available);
       if (!pattern || !pattern.available) {
         throw Object.assign(
@@ -235,7 +310,16 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
         questions.push(...picked.map((q) => tag(q, subject, { marks: sec.marksPerQuestion, negative: sec.negativePerQuestion }, sec.name)));
       }
       timeLimitSeconds = pattern.durationMinutes * 60;
-      sections = pattern.sections.map((s) => ({ name: s.name, subjectId: s.subjectId, questions: s.questions, minutes: s.minutes }));
+      sections = pattern.sections.map((s) => ({ name: s.name, subjectId: s.subjectId, questions: s.questions, minutes: s.minutes, marksPerQuestion: s.marksPerQuestion, negativePerQuestion: s.negativePerQuestion }));
+      fullMeta = {
+        stage: pattern.stage,
+        // Section timers only where the official pattern has them for every section.
+        sectionalTiming: pattern.sectionalTiming && pattern.sections.every((s) => s.minutes > 0)
+          && pattern.sections.reduce((a, s) => a + s.minutes, 0) === pattern.durationMinutes,
+        patternVersion: pattern.version,
+        totalQuestions: pattern.totalQuestions,
+        source: pattern.source,
+      };
     } else {
       // subject: one subject (all chapters); chapter: chapters of one subject;
       // custom: any subjects and/or chapters.
@@ -304,6 +388,9 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
     const mock = {
       kind: body.kind,
       patternId,
+      // Full-length only: stage, sectional timing, pattern version and sources used (history reproducibility).
+      ...fullMeta,
+      language: body.language,
       difficulty: body.difficulty,
       sections,
       totalMarks: Math.round(questions.reduce((a, q) => a + q.marks, 0) * 100) / 100,
@@ -350,9 +437,50 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
   // ── Autosave / resume ─────────────────────────────────────────────────────
   api.put('/mock/sessions/:sessionId/progress', requireAuth, async (req, res) => {
     const body = ProgressBody.parse(req.body);
-    const ok = await practice.saveProgress(req.user._id, req.params.sessionId, body);
+    const ok = await practice.saveProgress(req.user._id, req.params.sessionId, body, now());
+    if (ok === 'expired') throw httpError(409, 'Time is over for this test. Your last saved answers will be submitted.', 'MOCK_EXPIRED');
     if (!ok) throw httpError(409, 'This test is closed or was not found', 'MOCK_CLOSED');
     res.status(204).end();
+  });
+
+  // ── Post-submit analysis + Quick Revision recommendations ────────────────
+  // Built only from the student's own submitted result. Rule-based always;
+  // an AI summary is added when the server has an analyzer (never required).
+  api.get('/mock/results/:resultId/analysis', requireAuth, async (req, res) => {
+    const result = await practice.findResult(req.user._id, req.params.resultId);
+    if (!result || !result.mockKind) throw httpError(404, 'Mock test result not found');
+    const session = await practice.findSession(req.user._id, result.sessionId);
+    const rules = ruleAnalysis(result, { timeLimitSeconds: session?.timeLimitSeconds ?? null });
+    const recommendations = rules.weakTopics.map((t) => ({
+      topicId: t.topicId,
+      topicName: t.topicName,
+      subjectId: t.subjectId,
+      subjectName: t.subjectName,
+      incorrect: t.incorrect,
+      attempted: t.attempted,
+      accuracy: t.accuracy,
+      reason: t.accuracy === 0 ? 'ALL_WRONG' : 'LOW_ACCURACY',
+    }));
+    let ai = result.mockAnalysis ?? null;
+    if (!ai && analyzer) {
+      try {
+        ai = await analyzer.analyze({ examName: result.examName, overall: rules.overall, subjects: rules.subjects, weakTopics: rules.weakTopics, insights: rules.insights });
+        // Cached on the result (additive field) so the AI is asked once per attempt.
+        await practice.results.updateOne({ _id: result._id, userId: req.user._id }, { $set: { mockAnalysis: ai } });
+      } catch (err) {
+        console.warn(`[mock-analysis] AI unavailable, rule-based only: ${err?.message ?? err}`);
+        ai = null;
+      }
+    }
+    res.json({
+      resultId: result._id,
+      examId: session?.examId ?? null,
+      negativeMarks: negativeMarksOf(result),
+      ...rules,
+      recommendations,
+      ai,
+      source: ai ? 'ai' : 'rules',
+    });
   });
 
   api.get('/mock/sessions/:sessionId', requireAuth, async (req, res) => {

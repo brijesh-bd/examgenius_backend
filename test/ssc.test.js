@@ -124,7 +124,8 @@ test('generation prompt: exam pattern, concept scope, no PYQ claim (fake Gemini)
   assert.match(prompt, /Exam pattern \(official notice\): Tier-I/);
   assert.match(prompt, /nodeId sr\.semantic_analogy/);
   assert.match(system, /Never claim or imply that a question is from a previous year/);
-  assert.match(system, /plain-text table/);
+  // Data Interpretation: structured chart / table data, never a missing graph or flattened text.
+  assert.match(system, /put ALL the data in "visual" — never in the question text/);
   assert.equal(out.questions[0].nodeId, 'sr.semantic_analogy');
 });
 

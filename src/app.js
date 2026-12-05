@@ -23,9 +23,13 @@ import { syllabusScope } from './services/outlineGenerator.js';
 import { TopicSummaryStore } from './services/topicSummary.js';
 import { registerNotesStream } from './services/notesStream.js';
 import { registerMockRoutes } from './services/mockTests.js';
+import { effectiveAnswers, mockClock, serverTimeTaken } from './services/mockSession.js';
 import { registerRevisionRoutes } from './services/revisionRoutes.js';
 import { registerCurrentAffairsRoutes } from './services/currentAffairs.js';
+import { registerCaLearningRoutes } from './services/caLearning.js';
 import { registerSyllabusAuditRoutes } from './services/syllabusAudit.js';
+import { accessFields, accessOf, registerAdminRoutes } from './services/adminAccess.js';
+import { registerPaperRoutes } from './services/paperRoutes.js';
 import { buildExamTree, walkTree } from './services/syllabusTree.js';
 import { findManifest, manifestReport } from './data/manifests/index.js';
 import { MODE_GUIDE, blocksFor, templateFor } from './data/contentTemplates.js';
@@ -102,6 +106,20 @@ export function createApp({
   // Current Affairs (services/currentAffairs.js); caNow = test clock.
   currentAffairs = null,
   caNow = undefined,
+  // Current Affairs learning (services/caLearning.js): shared content store + AI generator;
+  // caLearnOptions = test knobs ({ waitMs, pollMs }).
+  caContent = null,
+  caGenerator = null,
+  caLearnOptions = {},
+  // Full-length mock tests: clock (tests override) and optional AI analysis writer.
+  mockNow = () => new Date(),
+  mockAnalyzer = null,
+  // Tests only: notes stream knobs ({ waitPollMs, waitMaxMs, heartbeatMs }).
+  notesStreamOptions = null,
+  // Collections map from connectDb: enables the admin console API (services/adminAccess.js).
+  adminDb = null,
+  // Mock Paper Bank (services/paperBank.js); needs adminDb for its admin API.
+  paperBank = null,
   logRequests = false,
 }) {
   const app = express();
@@ -136,6 +154,9 @@ export function createApp({
   const issueToken = (user) =>
     jwt.sign({ sub: user._id }, config.jwtSecret, { expiresIn: config.jwtExpiresIn });
 
+  // Role fields are computed here from the stored account; the app never sets them.
+  const publicUser = (u) => ({ ...toPublicUser(u), ...accessFields(u, new Set(config.adminUserIds ?? [])) });
+
   api.post('/auth/register', authLimiter, async (req, res) => {
     const body = RegisterBody.parse(req.body);
     if (!findExam(body.targetExamId)) throw httpError(400, 'Unknown targetExamId');
@@ -152,7 +173,7 @@ export function createApp({
       targetExamId: body.targetExamId,
       passwordHash: await bcrypt.hash(body.password, 10),
     });
-    res.status(201).json({ token: issueToken(user), user: toPublicUser(user) });
+    res.status(201).json({ token: issueToken(user), user: publicUser(user) });
   });
 
   api.post('/auth/login', authLimiter, async (req, res) => {
@@ -160,7 +181,9 @@ export function createApp({
     const user = await users.findByIdentifier(body.identifier ?? body.mobile);
     const ok = user && (await bcrypt.compare(body.password, user.passwordHash));
     if (!ok) throw httpError(401, 'Invalid email/mobile or password');
-    res.json({ token: issueToken(user), user: toPublicUser(user) });
+    if (user.status === 'suspended') throw httpError(403, 'This account is suspended. Contact support.', 'ACCOUNT_SUSPENDED');
+    users.col?.updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date() } }).catch(() => {});
+    res.json({ token: issueToken(user), user: publicUser(user) });
   });
 
   // No email/SMS provider is configured yet: always answer the same way so the
@@ -184,11 +207,12 @@ export function createApp({
       req.user = null;
     }
     if (!req.user) throw httpError(401, 'Please log in again');
+    if (req.user.status === 'suspended') throw httpError(403, 'This account is suspended. Contact support.', 'ACCOUNT_SUSPENDED');
     next();
   };
 
   // isAdmin also covers config.adminUserIds (the app shows admin tools from it).
-  api.get('/auth/me', requireAuth, (req, res) => res.json({ user: { ...toPublicUser(req.user), isAdmin: isAdmin(req.user) } }));
+  api.get('/auth/me', requireAuth, (req, res) => res.json({ user: publicUser(req.user) }));
 
   api.patch('/auth/me', requireAuth, async (req, res) => {
     const body = z
@@ -204,7 +228,7 @@ export function createApp({
       user = await users.update(user._id, { targetExamId: body.targetExamId });
     }
     if (body.tzOffsetMinutes != null) user = await subscription.setTimezone(user, body.tzOffsetMinutes);
-    res.json({ user: toPublicUser(user) });
+    res.json({ user: publicUser(user) });
   });
 
   // ── Exams & syllabus ──────────────────────────────────────────────────────
@@ -835,9 +859,20 @@ export function createApp({
   });
 
   api.post('/practice/:sessionId/submit', requireAuth, async (req, res) => {
-    const body = SubmitBody.parse(req.body);
+    let body = SubmitBody.parse(req.body);
     const session = await practice.findSession(req.user._id, req.params.sessionId);
     if (!session) throw httpError(404, 'Test not found');
+    // Server-timed mock tests (services/mockSession.js): after the deadline or a
+    // closed section, the last answers saved on the server are final, and the
+    // time taken is measured on the server. Practice sessions are unchanged.
+    if (session.mock && session.endsAt) {
+      const now = mockNow();
+      body = {
+        answers: effectiveAnswers(session, body.answers, now),
+        timeTakenSeconds: serverTimeTaken(session, now),
+        autoSubmitted: Boolean(body.autoSubmitted) || mockClock(session, now).expired,
+      };
+    }
     const result = await practice.submit(session, body);
     // Per-question history (unseen-first practice, weak topics); idempotent per submit.
     if (questionHistory && !session.historyRecorded) {
@@ -996,6 +1031,14 @@ export function createApp({
   api.post('/library/sets/:id/start', requireAuth, async (req, res) => {
     const set = await library.findSet(req.user._id, req.params.id);
     if (!set) throw httpError(404, 'Practice set not found');
+    // A retake of a Mock Paper Bank paper is a new attempt: only while the
+    // paper is still published (unpublished / replaced papers take no new starts).
+    if (set.kind === 'mock' && set.mock?.paperId) {
+      const paper = paperBank ? await paperBank.get(set.mock.paperId) : null;
+      if (paper?.status !== 'published') {
+        throw httpError(409, 'This mock test is not available any more.', 'PAPER_UNAVAILABLE');
+      }
+    }
     const session = await practice.createSession({
       setId: set._id,
       userId: req.user._id,
@@ -1219,6 +1262,9 @@ export function createApp({
     notesCache,
     toPublicNote,
     aiErrorInfo,
+    // Cross-server lease: one AI generation per shared notes key even with several backends.
+    leases: sectionJobs ?? null,
+    ...(notesStreamOptions ?? {}),
   });
 
   async function conceptNotes(req, res, exam, body) {
@@ -1423,15 +1469,18 @@ export function createApp({
   // Admins: ADMIN_USER_IDS or role 'admin' on the user. Drafts (outlines and
   // draft nodes) are shown ONLY to admins, with ?preview=1 (or, in
   // development, NOTES_SHOW_DRAFT_OUTLINES=true). Students never see them.
+  // Roles (services/adminAccess.js): super_admin | admin (assigned permissions) | user.
   const adminIds = new Set(config.adminUserIds ?? []);
-  const isAdmin = (user) => user?.role === 'admin' || adminIds.has(user?._id);
+  const isAdmin = (user) => accessOf(user, adminIds).role !== 'user';
+  if (adminDb) registerAdminRoutes(api, { requireAuth, httpError, db: adminDb, adminIds });
+  if (adminDb && paperBank) registerPaperRoutes(api, { requireAuth, httpError, adminIds, papers: paperBank, sessions: adminDb.sessions, results: adminDb.results });
 
   // Universal mock tests + shared-bank moderation (src/services/mockTests.js).
   if (questionReports) {
     if (questionHistory) {
       registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol: bank.bank, practice, history: questionHistory, toPublicSession, weak: config.practice?.weak });
     }
-    registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports: questionReports, config, subscription });
+    registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports: questionReports, config, subscription, now: mockNow, analyzer: mockAnalyzer, papers: paperBank });
   }
   // Quick Revision (src/services/revisionRoutes.js): shared, validated revision per chapter.
   if (revisionStore && revisionGenerator) {
@@ -1441,6 +1490,13 @@ export function createApp({
   // Admin Syllabus Audit (read-only; never part of the student syllabus).
   registerSyllabusAuditRoutes(api, { requireAuth, httpError, isAdmin });
   if (currentAffairs) registerCurrentAffairsRoutes(api, { requireAuth, httpError, isAdmin, store: currentAffairs, ...(caNow ? { now: caNow } : {}) });
+  if (currentAffairs && caContent && caGenerator) {
+    registerCaLearningRoutes(api, {
+      requireAuth, httpError, isAdmin, findExam, records: currentAffairs, content: caContent, generator: caGenerator,
+      notes, notesQuota, practice, library, subscription, seenBy: (userId) => bank.seenBy(userId),
+      toPublicNote, toPublicSession, aiErrorInfo, config, ...(caNow ? { now: caNow } : {}), ...caLearnOptions,
+    });
+  }
   const draftsFor = (req) =>
     isAdmin(req.user) && (req.query?.preview === '1' || Boolean(config.notes?.showDraftOutlines));
 

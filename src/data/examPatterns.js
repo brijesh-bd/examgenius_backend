@@ -67,7 +67,17 @@ function build(entry, exam) {
     verified: Boolean(entry.verified),
     available: problems.length === 0,
     unavailableReason: [...new Set(problems)][0] ?? null,
-    source: { urls: entry.sourceUrls ?? [], note: entry.sourceNote ?? '', caveats: entry.caveats ?? '' },
+    source: {
+      urls: entry.sourceUrls ?? [],
+      title: entry.sourceTitle ?? null,
+      note: entry.sourceNote ?? '',
+      caveats: entry.caveats ?? '',
+      examYear: entry.examYear ?? null,
+      verifiedOn: entry.verifiedOn ?? null,
+    },
+    // Bumped whenever an entry's figures change; stored on every attempt.
+    version: entry.patternVersion ?? 1,
+    languages: entry.languages ?? ['en', 'hi'],
   };
 }
 

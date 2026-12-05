@@ -1,6 +1,8 @@
 import { AiServiceError, GenerationError } from './questionGenerator.js';
 import { GeminiJsonClient, isLiteModel, streamJson } from './geminiClient.js';
 import { parsePartialJson } from './partialJson.js';
+import { validateNoteVisuals, VISUAL_RESPONSE_SCHEMA } from './noteVisuals.js';
+import { createBlockExtractor, finishedParagraphs } from './noteBlockStream.js';
 
 /**
  * AI Study Notes. A generator takes
@@ -83,7 +85,37 @@ export const NOTES_TEXT_FORMAT = `TEXT FORMAT inside every text field (the app r
  * Complete notes (prompt v3): the "Universal Notes Generation" spec, mapped
  * onto the app's JSON blocks (the app renders typed blocks, not Markdown).
  */
-const COMPLETE_GUIDE = `ROLE: teach like an excellent, experienced classroom teacher. Do not merely list facts: explain so the student understands. The result must read like professionally written textbook notes.
+/** Beginner-first teaching rules shared by complete notes and outline sections. */
+export const BEGINNER_TEACHING = `BEGINNER-FIRST TEACHING (mandatory, every topic and subject, English and Hindi):
+1. Assume the student is meeting this topic for the FIRST time. Start each major topic in simple everyday language before any technical term.
+2. Explain every difficult technical word immediately, in simple words, the first time it appears.
+3. After every formal / technical definition, add "**In simple words:**" with the same idea in easy language.
+4. Explain WHY and HOW, not only WHAT. Use relatable real-life examples, small scenarios and comparisons (at least 2 real-life examples per major concept where they genuinely fit). Use analogies only when they are technically correct and create no misconception.
+5. Progress gradually: beginner (familiar examples, very simple language) → intermediate (technical concepts with practical explanation) → advanced (full exam-level depth). Never put advanced terminology before the basics it depends on.
+6. Short sentences, natural conversational tone, no needlessly formal or complicated vocabulary — but never drop or weaken an exam-relevant concept, fact or definition for the sake of simplicity.
+7. Do not repeat the same explanation; each part adds something new.
+
+TEACHING ORDER FOR EACH MAJOR TOPIC (map onto the JSON blocks; skip a part only when it truly does not apply to the topic, e.g. no advantages for a grammar rule):
+1. What is it? — a simple introduction (first level-1/2 section for the topic; "overview" introduces the whole chapter).
+2. Why do we need it? — the problem it solves / where it matters.
+3. Easy explanation — beginner-friendly teaching, step by step.
+4. Real-life examples — at least 2 where applicable ("**Real-life example:**").
+5. Technical definition — the standard exam-oriented definition ("**Definition:**", then "**In simple words:**"); also list it in "concepts".
+6. Working process — "**How it works:**" as numbered steps (a flowchart / diagram visual when it genuinely helps).
+7. Types and classification — one heading per type, with comparisons.
+8. Advantages and disadvantages — where relevant.
+9. Important differences — comparison tables ("tables" block or a table visual).
+10. Exam-oriented concepts — basic to advanced, "**Exam point:**".
+11. Common confusions — concepts students often mix up and how to tell them apart (in the section text and in "mistakes").
+12. Important points for THIS exam — in "keyPoints" (e.g. for IBPS SO IT: the technical facts that exam tests).
+13. Practice examples with solutions — "examples": every numerical has a full step-by-step solution.
+14. Quick revision — short, memorable one-line points in "quickRevision".
+
+FINAL SELF-CHECK before answering: Could a beginner understand each explanation without outside help? Are definitions technically accurate? Are examples relevant and correct? Is every exam concept in the scope covered? Are advanced ideas introduced gradually? If any explanation is hard for a beginner, simplify it (without losing accuracy) before returning.`;
+
+const COMPLETE_GUIDE = `ROLE: teach like an excellent, experienced classroom teacher. Do not merely list facts: explain so the student understands. The result must read like well-organised notes from a great teacher: easy for a beginner, accurate to exam level.
+
+${BEGINNER_TEACHING}
 
 STRICT SYLLABUS CONTROL (mandatory):
 1. Follow the SYLLABUS SCOPE hierarchy exactly and in its order. Cover EVERY item in it; do not skip important concepts inside an item.
@@ -115,15 +147,21 @@ EXPLAINING: for every important concept say what it is, what it means, how it wo
 
 OUTPUT BLOCKS (JSON). Use only the blocks that genuinely help this subject and topic; leave the others as empty lists. Never fill a block for its own sake:
 - overview: short introduction to the chapter/topic and why it matters in this exam.
-- explanation: the main teaching, as ordered sections {level, heading, body}. level 1 = major topic, 2 = subtopic, 3 = smaller concept, 4 = a named type / rule inside it (only when the content has that depth). Follow the scope order: a level-1 section for each topic, level-2 sections for each of its subtopics/microtopics. Body: in the TEXT FORMAT (short paragraphs, "- " bullets, "1. " numbered lines, "**Label:**" parts, "### " sub-headings, "> " exam notes). Cover basic → advanced within the scope: meaning and definition, fundamentals, how it works, types and classifications, advantages and limitations where relevant, applications.
+- explanation: the main teaching, as ordered sections {level, heading, body, visuals}. level 1 = major topic, 2 = subtopic, 3 = smaller concept, 4 = a named type / rule inside it (only when the content has that depth). Follow the scope order: a level-1 section for each topic, level-2 sections for each of its subtopics/microtopics. Body: in the TEXT FORMAT (short paragraphs, "- " bullets, "1. " numbered lines, "**Label:**" parts, "### " sub-headings, "> " exam notes). Cover basic → advanced within the scope: meaning and definition, fundamentals, how it works, types and classifications, advantages and limitations where relevant, applications.
 - concepts: important definitions {term, precise definition}.
 - formulas: ONLY when the concept genuinely uses formulas. expression on its own in plain Unicode (e.g. "v = u + at", "KE = ½ m v²", "SI = (P × R × T) ÷ 100"); meaning in the TEXT FORMAT: "**Where:**" then one "- symbol = meaning (unit)" line per symbol, then when/how the formula is used and any condition.
 - examples: solved examples, title "Example n: <concept>". problem = the problem or situation; steps = the explanation step by step (numericals: "Given: …", then "Formula: …", then the working, one step per item); answer = the result (with unit), followed by " — " and the exam relevance in one line. Computer science: technical examples; SQL or code goes in codeExamples. General studies: real, factual examples. No artificial numericals for conceptual topics. Maths/quant: easy, intermediate and exam-level problems; show the basic method before any shortcut.
 - tables: comparisons of commonly confused concepts (e.g. distance vs displacement, mitosis vs meiosis, RAM vs ROM), classifications, units/dimensions. Only when a table is clearer than text.
-- flowcharts: processes, sequences and decision steps (each step short text).
-- charts: numeric charts drawn by the app: {type: "bar" | "pie" | "line", title, unit, labels[], values[], caption}. labels and values have the same length; values are real numbers in the stated unit (pie values are the parts of one whole). Use realistic illustrative data and say so in the caption (e.g. "Illustrative data"). The caption explains how to read the chart. Use for data interpretation and for genuinely numeric comparisons only.
-- graphs: line graphs of a relation (x/y points), e.g. velocity-time, with axis labels and units.
-- diagrams (also: architectures and layered models such as OSI / TCP-IP, DBMS architecture, process states, trees, topologies): labelled diagrams the app cannot draw as a picture (cells, organs, instruments, circuits, ray diagrams, architectures, maps, geometric figures): give a VISUAL SPECIFICATION {title, kind, parts: [{label, description}], explanation}. kind = what it is (e.g. "labelled diagram", "circuit diagram", "ray diagram", "mind map", "timeline", "architecture"). parts = every labelled component in a sensible reading order with its function. explanation = how to read/draw it. Never write "see the diagram below" and never pretend an image exists.
+- VISUALS (drawn natively by the app from your data): put each visual in the "visuals" list (0-3) of the explanation section it illustrates, right where the student needs it. Decide per topic whether a visual materially improves understanding; never add a decorative or generic one, never omit one that a good textbook would show. Every visual has kind, title (the figure label, e.g. "Figure: Process State Transition Diagram"), caption (one line: what it shows) and explanation (how to read it, consistent with the section text). Kinds:
+  * "diagram" — components and their RELATIONSHIPS as nodes + edges: process state transitions, PCB, memory hierarchy, paging / address translation, OSI / TCP-IP layers (one node per layer, edges for data flow), network topologies, ER diagrams (entities, relationships), DBMS architecture, transaction states, B-tree, compiler phases, parse / syntax trees, finite automata (states as circles, transitions labelled with the input symbol), DNS resolution, client-server flows. nodes: [{id (short snake_case), label (short), description (one line), shape: rounded_rectangle | rectangle | circle | diamond | cylinder (data store) | stadium | parallelogram, group?}]; edges: [{from, to, label (the event / relation, e.g. "Admitted", "I/O wait", "1:N"), direction: forward | both | none}]; groups (optional): [{id, label}] for layers or subsystems; layout: top_to_bottom (hierarchies, layers, trees) or left_to_right (pipelines, sequences). Every edge connects two declared node ids; every node and edge must match the explanation — never invent a relationship.
+  * "flowchart" — a procedure with decisions: nodes with role start | end | process | decision | io; edges with labels on every branch of a decision ("Yes" / "No", "Hit" / "Miss"); one start, at least one end; every step reachable from the start. Use for algorithms, scheduling decisions, transaction / authentication workflows.
+  * "chart" — chartType bar | grouped_bar | stacked_bar | line | pie | doughnut with categories[] and series[{name, data[]}] (one number per category), unit, axis labels. ONLY with real numbers: actual published / standard figures (dataKind "actual") or the numbers of a worked example in this section (dataKind "illustrative", and say so in the caption). NEVER invent statistics to make a chart; if no reliable numbers exist, do not draw a chart.
+  * "graph" — a mathematical / physical relation as numeric x-y curves (e.g. velocity–time, y = 2x + 3, demand curve) with xLabel, yLabel (with units) and accurate points.
+  * "table" — columns[] and rows[{cells[]}] for comparisons inside a section (TCP vs UDP, paging vs segmentation, process vs thread, compiler vs interpreter, scheduling algorithms).
+  * "formula" — expression in plain Unicode with variables [{symbol, meaning, unit}] for a key formula that the section explains.
+  If something cannot be drawn accurately with these kinds (e.g. a cell, an organ, a ray diagram, a map), explain it in the section text or a table instead — never a misleading figure, never "see the diagram below".
+- Older blocks: leave "flowcharts", "diagrams", "charts" and "graphs" as EMPTY lists — all visuals now go inside explanation sections.
+- Hindi notes: same coverage, examples, formulas and visuals (same nodes, edges, numbers) as the English notes would have; only the words are Hindi, with the English technical term in brackets where helpful.
 - keyPoints: important exam facts, frequently tested concepts, commonly confused terms, typical question patterns (describe the pattern). Never present an invented question as a previous-year question; never quote a specific past paper, year or shift.
 - mistakes: common mistakes and misconceptions. tips: shortcuts and exam tricks (after the concept is understood).
 - quickRevision: concise final revision (10-20 short lines, one point each): the important formulas, definitions, rules and exceptions, key facts, shortcuts, important differences, common mistakes and exam-focused points — only what is relevant. A summary, not a copy of the notes.
@@ -167,8 +205,14 @@ const SECTION_GUIDE = {
  *   v4 — textbook formatting: Markdown subset inside text fields (bullets,
  *        numbered lines, **labels**, sub-headings, notes), mandatory writing
  *        rules, depth by exam, CS/IT guidance; server tidies text before saving.
+ *   v6 — structured visuals (schema v2, noteVisuals.js) inside explanation
+ *        sections: real node/edge diagrams, flowcharts with decisions, charts
+ *        from real numbers, graphs, tables, formulas; explicit property order
+ *        (overview → explanation first) for streaming.
+ *   v7 — beginner-first teaching: simple intro, "In simple words" after
+ *        definitions, real-life examples, 14-part teaching order, self-check.
  */
-export const NOTES_PROMPT_VERSION = 5;
+export const NOTES_PROMPT_VERSION = 7;
 
 /**
  * Personalised notes: one student's own copy in a different style. Never
@@ -216,7 +260,7 @@ ${scope || topic.name}${concept?.patterns?.length ? `
 Question patterns asked on this topic: ${concept.patterns.join('; ')}` : ''}
 ${scope && !scope.includes('\n') ? 'This is a single focused concept: teach this concept in depth and nothing broader.\n' : ''}
 Also give nextTopics (3-5 related topics to study next).
-${language === 'hi' ? 'Write all text in simple, natural Hindi (Devanagari script), avoiding needlessly difficult words. Keep numbers, formulas, units, code and proper nouns as usual; add the English technical term in brackets, e.g. कार्य (Work), and keep scientific terminology accurate.' : 'Write all text in clear, simple, professional English.'}`;
+${language === 'hi' ? 'Write all text in simple, natural Hindi (Devanagari script), avoiding needlessly difficult words. Keep numbers, formulas, units, code and proper nouns as usual; add the English technical term in brackets, e.g. कार्य (Work), and keep scientific terminology accurate.' : 'Write all text in clear, simple, natural English that a beginner can follow.'}`;
 }
 
 export const SYSTEM_PROMPT = `You are an expert teacher and author of study material for Indian government recruitment exams (RRB, SSC, IBPS, SBI).
@@ -237,7 +281,15 @@ const obj = (properties, required = Object.keys(properties)) => ({ type: 'OBJECT
 export const RESPONSE_SCHEMA = obj({
   overview: str,
   // level: 1 major topic, 2 subtopic, 3 smaller concept (older notes: none → 1).
-  explanation: { type: 'ARRAY', items: obj({ level: { type: 'INTEGER' }, heading: str, body: str }) },
+  // visuals (schema v2, noteVisuals.js): diagrams / flowcharts / charts / graphs /
+  // tables / formulas drawn by the app, placed in the section they illustrate.
+  explanation: {
+    type: 'ARRAY',
+    items: {
+      ...obj({ level: { type: 'INTEGER' }, heading: str, body: str, visuals: { type: 'ARRAY', items: VISUAL_RESPONSE_SCHEMA } }, ['level', 'heading', 'body']),
+      propertyOrdering: ['level', 'heading', 'body', 'visuals'],
+    },
+  },
   concepts: { type: 'ARRAY', items: obj({ term: str, definition: str }) },
   examples: { type: 'ARRAY', items: obj({ title: str, problem: str, steps: strList, answer: str }) },
   flowcharts: { type: 'ARRAY', items: obj({ title: str, steps: strList }) },
@@ -281,6 +333,13 @@ export const RESPONSE_SCHEMA = obj({
   },
   nextTopics: strList,
 });
+// Gemini 2.x returns properties alphabetically unless told otherwise; the
+// reading order (overview first, then the explanation) is what makes
+// streamed notes readable from the first seconds.
+RESPONSE_SCHEMA.propertyOrdering = [
+  'overview', 'explanation', 'concepts', 'examples', 'formulas', 'tables', 'codeExamples',
+  'flowcharts', 'graphs', 'charts', 'diagrams', 'tips', 'mistakes', 'keyPoints', 'quickRevision', 'mcqs', 'nextTopics',
+];
 
 export function buildNotesPrompt({
   exam,
@@ -384,9 +443,33 @@ export class GeminiNotesGenerator {
    * with the full, validated content. Fallback to the next model happens
    * only before any output; never a second paid generation mid-stream.
    */
-  async generateStream(request, { onPartial = () => {}, partialEveryMs = 400 } = {}) {
+  async generateStream(request, { onPartial = () => {}, partialEveryMs = 400, onBlock = null, onDraft = null, onReset = null, wantsPartial = () => true, draftEveryMs = 700 } = {}) {
     let lastSent = 0;
     let lastLength = 0;
+    let lastDraft = 0;
+    let lastDraftKey = '';
+    // Protocol v2: completed blocks as soon as they close (see noteBlockStream.js).
+    const makeExtractor = () =>
+      createBlockExtractor({
+        onBlock: ({ key, index, value }) => {
+          const item = previewBlock(key, value);
+          if (item != null) onBlock?.({ key, index, item });
+        },
+        onDraft: onDraft
+          ? ({ key, index, value }) => {
+              const now = Date.now();
+              if (key !== 'explanation' || now - lastDraft < draftEveryMs) return;
+              const draft = previewDraft(value);
+              const sig = draft ? `${index}:${draft.body.length}` : '';
+              if (!draft || sig === lastDraftKey) return;
+              lastDraft = now;
+              lastDraftKey = sig;
+              onDraft({ key, index, item: draft });
+            }
+          : null,
+      });
+    let extractor = makeExtractor();
+    let seen = 0;
     const result = await streamJson(this.client, {
       models: this.models,
       label: 'notes-stream',
@@ -396,8 +479,16 @@ export class GeminiNotesGenerator {
       maxOutputTokens: 65_536,
       validate: (raw) => validateNoteContent(raw, NOTE_SECTIONS, { coverage: 'complete' }),
       onText: (text) => {
+        // The answer restarted (another model took over before finishing): start clean.
+        if (text.length < seen) {
+          extractor = makeExtractor();
+          onReset?.();
+        }
+        seen = text.length;
+        if (onBlock) extractor.push(text);
+        // Legacy whole-content previews (older app builds) only when someone needs them.
         const now = Date.now();
-        if (now - lastSent < partialEveryMs || text.length === lastLength) return;
+        if (!wantsPartial() || now - lastSent < partialEveryMs || text.length === lastLength) return;
         const preview = previewNoteContent(parsePartialJson(text));
         if (!preview) return;
         lastSent = now;
@@ -407,6 +498,29 @@ export class GeminiNotesGenerator {
     });
     return { content: result.json, model: result.model, usage: result.usage, ttfbMs: result.ttfbMs, aiMs: result.aiMs };
   }
+}
+
+/**
+ * One completed streamed block, checked with the same rules as the saved
+ * note (null = not valid → never shown). Overview = the text itself.
+ */
+export function previewBlock(key, value) {
+  if (key === 'overview') return tidyText(clean(value, 3000)) || null;
+  if (!Object.hasOwn(RESPONSE_SCHEMA.properties, key) || key === 'nextTopics') return null;
+  try {
+    return validateNoteContent({ overview: '-', [key]: [value] }, NOTE_SECTIONS)[key]?.[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Section still being written: heading + finished paragraphs only (null if none yet). */
+export function previewDraft(value) {
+  if (!value || typeof value !== 'object' || typeof value.body !== 'string') return null;
+  const heading = clean(value.heading, 200);
+  const body = finishedParagraphs(tidyText(value.body));
+  if (!heading || !body) return null;
+  return { level: Number.isInteger(value.level) ? Math.min(4, Math.max(1, value.level)) : 1, heading, body };
 }
 
 /**
@@ -563,6 +677,8 @@ export function validateNoteContent(raw, sections = NOTE_SECTIONS, { coverage = 
           level: Number.isInteger(s?.level) ? Math.min(4, Math.max(1, s.level)) : 1,
           heading: clean(s?.heading, 200),
           body: tidyText(clean(s?.body, coverage === 'complete' ? 8000 : 4000)),
+          // Visual schema v2: only valid visuals are kept (a broken one never sinks the section).
+          ...((v) => (v.length ? { visuals: v } : {}))(validateNoteVisuals(s?.visuals, 3).visuals),
         }))
         .filter((s) => s.body),
     ),

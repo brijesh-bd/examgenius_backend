@@ -61,6 +61,13 @@ export const config = {
   },
   // Comma-separated user ids with admin preview (draft outlines).
   adminUserIds: list(env.ADMIN_USER_IDS, ''),
+  // Mock Paper Bank background worker (generation jobs + replenishment).
+  // Settings per exam stage live in the database (Admin → Paper automation).
+  papers: {
+    worker: (env.PAPER_WORKER ?? 'on') !== 'off',
+    jobPollSeconds: Number(env.PAPER_JOB_POLL_SECONDS ?? 30),
+    replenishMinutes: Number(env.PAPER_REPLENISH_MINUTES ?? 30),
+  },
   notes: {
     // Show curated outlines that are still drafts (for review in dev only).
     // Admins only: show draft outlines without ?preview=1 (development).

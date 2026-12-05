@@ -4,13 +4,15 @@ import { sampleQuestionBank } from '../data/sampleQuestions.js';
 // Circular import with geminiClient.js is safe: both only use each other's
 // exports inside functions, never at module load.
 import { quotaInfo } from './geminiClient.js';
+import { normalizeVisual, visualHash, visualIssues } from './questionVisual.js';
 
 /**
  * A generator takes a validated request:
  *   { exam: {id,name}, topics: [{id,name,subjectName}], difficulty, count, language }
  * and resolves to { questions: Question[], isPreview: boolean }.
  * Question = { id, topicId, difficulty, question, options[4], correctIndex,
- *              explanation, formula?, steps[], concept?, tip?, wrongReasons? }
+ *              explanation, formula?, steps[], concept?, tip?, wrongReasons?,
+ *              visual? }   (visual: chart / table data, services/questionVisual.js)
  */
 export function createQuestionGenerator(aiConfig, { fetchImpl = fetch, log = console } = {}) {
   if (!aiConfig.geminiApiKey) return new SampleQuestionGenerator();
@@ -80,8 +82,13 @@ Rules for every question:
 - concept: one sentence naming the underlying concept.
 - tip: one practical learning or exam tip.
 - wrongReasons: exactly 4 strings, one per option in order; for each WRONG option say briefly why it is wrong (the common mistake behind it); for the correct option use "".
-- Use ₹ for money and Indian context where natural. No questions that depend on images or diagrams.
-- Data interpretation / statistical charts: give the data inside the question text as a small plain-text table (rows and columns with values) — never refer to a picture.
+- Use ₹ for money and Indian context where natural. No questions that depend on pictures, photos or drawn figures.
+- Data Interpretation (bar / line / pie charts, tables): put ALL the data in "visual" — never in the question text, never "refer to the graph" without data. The question must be solvable from the visual alone, and the explanation / steps must quote the visual's values they use.
+  - visual.type: "bar", "grouped_bar" (2+ series side by side), "stacked_bar" (2+ series, non-negative), "line", "pie" or "doughnut" (one series, non-negative values, e.g. percentages or amounts), or "data_table".
+  - Charts: "title", "categories" (2–12 labels, e.g. years or names), "series" ([{ "name", "data" }], one number per category, same order), "xAxisLabel", "yAxisLabel", "unit" (e.g. "₹ crore", "%", "units").
+  - Tables: "title", "columns" (2–6 headers), "rows" (2–10 rows; one string per column; numbers written as plain numbers), "unit".
+  - Realistic exam-level values (SSC CGL / IBPS PO DI style); several questions may share one chart, but each question repeats the full visual.
+  - Every other question: omit "visual".
 - These are original practice questions. Never claim or imply that a question is from a previous year's paper (PYQ).
 - For current affairs topics, stick to stable facts and avoid events whose details may have changed.
 - Never repeat a question; vary the sub-concepts within each topic.
@@ -107,6 +114,34 @@ const RESPONSE_SCHEMA = {
           concept: { type: 'STRING' },
           tip: { type: 'STRING' },
           wrongReasons: { type: 'ARRAY', items: { type: 'STRING' } },
+          // Data Interpretation only (optional): chart or table data, checked by questionVisual.js.
+          visual: {
+            type: 'OBJECT',
+            nullable: true,
+            properties: {
+              type: { type: 'STRING', enum: ['bar', 'grouped_bar', 'stacked_bar', 'line', 'pie', 'doughnut', 'data_table'] },
+              title: { type: 'STRING' },
+              xAxisLabel: { type: 'STRING' },
+              yAxisLabel: { type: 'STRING' },
+              unit: { type: 'STRING' },
+              categories: { type: 'ARRAY', items: { type: 'STRING' } },
+              series: {
+                type: 'ARRAY',
+                items: {
+                  type: 'OBJECT',
+                  properties: { name: { type: 'STRING' }, data: { type: 'ARRAY', items: { type: 'NUMBER' } } },
+                  required: ['name', 'data'],
+                },
+              },
+              columns: { type: 'ARRAY', items: { type: 'STRING' } },
+              // Objects, not nested arrays: the most widely supported schema shape.
+              rows: {
+                type: 'ARRAY',
+                items: { type: 'OBJECT', properties: { cells: { type: 'ARRAY', items: { type: 'STRING' } } }, required: ['cells'] },
+              },
+            },
+            required: ['type', 'title'],
+          },
         },
         required: ['topicId', 'question', 'options', 'correctIndex', 'explanation', 'steps', 'concept', 'tip', 'wrongReasons'],
       },
@@ -271,6 +306,8 @@ Write ${count} exam-level questions for ${exam.name}.`;
           Array.isArray(q.wrongReasons) && q.wrongReasons.length === 4
             ? q.wrongReasons.map((s) => (String(s).trim() ? String(s).trim() : null))
             : null,
+        // Already checked by filterQuestions (canonical shape); absent for normal questions.
+        ...(q.visual ? { visual: q.visual } : {}),
       }));
   }
 }
@@ -320,12 +357,20 @@ export function conceptScope(topics) {
 export function filterQuestions(questions, topics, already = []) {
   const allowed = new Set(topics.map((t) => t.id));
   const scope = conceptScope(topics);
-  const seen = new Set(already.map((q) => normText(q.question)));
+  // Same text with different chart data is a different DI question.
+  const keyOf = (q) => `${normText(q.question)}${q.visual ? `#${visualHash(q.visual)}` : ''}`;
+  const seen = new Set(already.map(keyOf));
   return questions.filter((q) => {
     if (!isValidQuestion(q, allowed)) return false;
     if (scope && !scope.get(q.topicId)?.has(q.nodeId)) return false;
     if (checkAnswerConsistency(q).length) return false;
-    const key = normText(q.question);
+    // Charts / tables: valid data that the solution actually uses; never a
+    // reference to a graph that was not supplied. Dropped, never repaired.
+    const { visual, issues } = normalizeVisual(q.visual);
+    if (issues.length) return false;
+    q.visual = visual ?? undefined;
+    if (visualIssues(q).length) return false;
+    const key = keyOf(q);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
