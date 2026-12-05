@@ -1,4 +1,6 @@
 import { AiServiceError, GenerationError } from './questionGenerator.js';
+import { classifyFinish, classifyHttp } from './aiErrors.js';
+import { errorFields, logAi, tokenUsage } from './aiLog.js';
 
 /**
  * Gemini JSON calls shared by the AI Study Notes generators.
@@ -21,7 +23,8 @@ import { AiServiceError, GenerationError } from './questionGenerator.js';
  * never silent.
  */
 
-const TRANSIENT = new Set([500, 502, 503, 504]);
+/** Overall cap of one streamed generation (all attempts and models). */
+export const DEFAULT_STREAM_DEADLINE_MS = 480_000;
 
 /**
  * Models whose per-model quota (e.g. free tier: N requests/day/model) is used
@@ -44,9 +47,15 @@ export const resetModelQuota = () => quotaCooldown.clear();
 export const isLiteModel = (m) => /lite/i.test(m);
 
 export class GeminiJsonClient {
-  constructor({ apiKey, timeoutMs, fetchImpl = fetch, log = console, backoffMs = 2500, sleep }) {
+  constructor({ apiKey, timeoutMs, stream = null, fetchImpl = fetch, log = console, backoffMs = 2500, sleep }) {
     this.apiKey = apiKey;
     this.timeoutMs = timeoutMs;
+    // Streamed calls: first output / gap between chunks / overall deadline.
+    this.stream = {
+      firstOutputMs: stream?.firstOutputMs ?? timeoutMs,
+      idleMs: stream?.idleMs ?? timeoutMs,
+      deadlineMs: stream?.deadlineMs ?? DEFAULT_STREAM_DEADLINE_MS,
+    };
     this.fetch = fetchImpl;
     this.log = log;
     this.backoffMs = backoffMs;
@@ -58,13 +67,35 @@ export class GeminiJsonClient {
    * Resolves to { json, model, usage, fallbackFrom } or throws the last error.
    */
   async generate({ overloadWaitsMs = [], ...args }) {
+    // One structured log line per generation (all attempts / models included).
+    const stats = { attempts: 0, models: new Set() };
+    const t0 = Date.now();
+    try {
+      const r = await this.#generateRounds(overloadWaitsMs, args, stats);
+      logAi(this.log, 'ai_generation', {
+        op: args.label, mode: 'json', outcome: 'ok', model: r.model, primaryModel: args.models?.[0],
+        attempts: stats.attempts, retries: stats.attempts - 1, fallbackUsed: Boolean(r.fallbackFrom),
+        modelsTried: [...stats.models], durationMs: Date.now() - t0, tokens: tokenUsage(r.usage),
+      });
+      return r;
+    } catch (err) {
+      logAi(this.log, 'ai_generation', {
+        op: args.label, mode: 'json', outcome: 'error', model: err?.model, primaryModel: args.models?.[0],
+        attempts: stats.attempts, retries: Math.max(0, stats.attempts - 1), fallbackUsed: stats.models.size > 1,
+        modelsTried: [...stats.models], durationMs: Date.now() - t0, ...errorFields(err),
+      });
+      throw err;
+    }
+  }
+
+  async #generateRounds(overloadWaitsMs, args, stats) {
     // `overloadWaitsMs` (opt-in): when EVERY model failed only because it was
     // overloaded / unavailable (503, timeouts), wait and try the whole list
     // again — Gemini overload usually clears within seconds. Quota, bad
     // requests and invalid output are never retried this way.
     for (let round = 0; ; round++) {
       try {
-        return await this.#generateOnce(args);
+        return await this.#generateOnce(args, stats);
       } catch (err) {
         const busy = err?.transient && !err?.quotaExhausted && !err?.permanent && !(err instanceof GenerationError);
         if (!busy || round >= overloadWaitsMs.length) throw err;
@@ -74,12 +105,15 @@ export class GeminiJsonClient {
     }
   }
 
-  async #generateOnce({ models, label, systemPrompt, prompt, schema, temperature = 0.4, maxOutputTokens, validate }) {
+  async #generateOnce({ models, label, systemPrompt, prompt, schema, temperature = 0.4, maxOutputTokens, validate }, stats = { attempts: 0, models: new Set() }) {
     let lastError = null;
     const failed = [];
+    const tried = new Set();
     for (const model of orderByQuota(models)) {
       for (let attempt = 1; attempt <= 2; attempt++) {
         try {
+          stats.attempts++;
+          stats.models.add(model);
           const { json, usage } = await this.#call({ model, systemPrompt, prompt, schema, temperature, maxOutputTokens });
           const value = validate ? validate(json) : json;
           const fellBack = model !== models[0];
@@ -91,10 +125,15 @@ export class GeminiJsonClient {
           return { json: value, model, usage, fallbackFrom: fellBack ? models[0] : null };
         } catch (err) {
           lastError = err;
+          tried.add(model);
+          err.fallbackTried = tried.size > 1;
+          err.model ??= model;
           const reason = `${model} attempt ${attempt}: ${err.message}`;
           failed.push(reason);
           this.log.warn?.(`[${label}] ${reason}`);
           if (err.permanent) throw err; // bad key / bad request: stop now
+          // Cut off (MAX_TOKENS) or blocked: another paid call would end the same way.
+          if (err.code === 'AI_TRUNCATED' || err.code === 'AI_DECLINED') throw err;
           if (err.quotaExhausted) {
             noteModelQuota(model, err);
             // A per-MODEL limit (e.g. free-tier requests per day per model):
@@ -143,7 +182,9 @@ export class GeminiJsonClient {
         }),
       });
     } catch (err) {
-      throw tag(new AiServiceError(err.name === 'AbortError' ? `timed out after ${this.timeoutMs}ms` : 'network error', true), { transient: true });
+      throw err.name === 'AbortError'
+        ? tag(new AiServiceError(`timed out after ${this.timeoutMs}ms`, true), { transient: true, timedOut: true, code: 'AI_TIMEOUT' })
+        : tag(new AiServiceError('network error', true), { transient: true, code: 'AI_NETWORK' });
     } finally {
       clearTimeout(timer);
     }
@@ -151,33 +192,24 @@ export class GeminiJsonClient {
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw httpFailure(res.status, body, model, this.log);
     const candidate = body?.candidates?.[0];
-    if (!candidate || candidate.finishReason === 'SAFETY') {
-      throw new GenerationError('The AI declined this request. Try another topic.');
-    }
-    if (candidate.finishReason === 'MAX_TOKENS') {
-      throw tag(new GenerationError('The AI response was cut off before it finished.'), { transient: true });
-    }
+    // Blocked / cut off: from Gemini's finish and block reasons. A cut-off
+    // answer is NOT retried (the same request would be cut again: a second
+    // paid call for nothing).
+    const blocked = classifyFinish({ finishReason: candidate?.finishReason, blockReason: body?.promptFeedback?.blockReason, hasCandidate: Boolean(candidate) });
+    if (blocked) throw blocked;
     const text = (candidate.content?.parts ?? []).map((p) => p.text ?? '').join('');
+    if (!text.trim()) throw tag(new GenerationError('The AI returned an empty response.'), { transient: true, empty: true, code: 'AI_EMPTY' });
     try {
       return { json: JSON.parse(text), usage: body.usageMetadata ?? null };
     } catch {
-      throw tag(new GenerationError('The AI response could not be read.'), { transient: true });
+      throw tag(new GenerationError('The AI response could not be read.'), { transient: true, code: 'AI_INVALID_RESPONSE' });
     }
   }
 }
 
 /** A failed Gemini HTTP response → a tagged error (same policy for normal and streamed calls). */
 function httpFailure(status, body, model, log) {
-  const msg = `HTTP ${status} ${body?.error?.status ?? ''}: ${body?.error?.message ?? ''}`.trim();
-  if (status === 404) return tag(new AiServiceError(msg, true), { modelMissing: true });
-  if (status === 429) {
-    const quota = quotaInfo(body, model);
-    return tag(new AiServiceError(msg.split('\n')[0], true), { quotaExhausted: true, quota, retryAfterSeconds: quota.retryAfterSeconds });
-  }
-  if (TRANSIENT.has(status)) return tag(new AiServiceError(msg.split('\n')[0], true), { transient: true });
-  // 400 / 401 / 403: configuration problem (key, permission, request).
-  log.error?.(`Gemini rejected the request (${msg}) — check GEMINI_API_KEY / model / request`);
-  return tag(new AiServiceError('AI service is not configured correctly.', false), { permanent: true });
+  return classifyHttp(status, body, { quota: status === 429 ? quotaInfo(body, model) : null, log });
 }
 
 /**
@@ -187,7 +219,29 @@ function httpFailure(status, body, model, log) {
  * the first chunk: once output has started, a failure is final — never a
  * silent second paid generation. Resolves to { json, model, usage, ttfbMs, aiMs }.
  */
-export async function streamJson(client, { models, label, systemPrompt, prompt, schema, temperature = 0.4, maxOutputTokens, validate, onText = () => {}, overloadRetriesMs }) {
+export async function streamJson(client, opts) {
+  // One structured log line per streamed generation (all attempts included).
+  const stats = { attempts: 0, models: new Set() };
+  const t0 = Date.now();
+  const base = { op: opts.label, mode: 'stream', primaryModel: opts.models?.[0] };
+  try {
+    const r = await streamJsonInner(client, opts, stats);
+    logAi(client.log, 'ai_generation', {
+      ...base, outcome: 'ok', model: r.model, attempts: stats.attempts, retries: stats.attempts - 1,
+      fallbackUsed: r.model !== opts.models?.[0], modelsTried: [...stats.models],
+      firstOutputMs: r.ttfbMs, durationMs: Date.now() - t0, tokens: tokenUsage(r.usage),
+    });
+    return r;
+  } catch (err) {
+    logAi(client.log, 'ai_generation', {
+      ...base, outcome: 'error', model: err?.model, attempts: stats.attempts, retries: Math.max(0, stats.attempts - 1),
+      fallbackUsed: stats.models.size > 1, modelsTried: [...stats.models], durationMs: Date.now() - t0, ...errorFields(err),
+    });
+    throw err;
+  }
+}
+
+async function streamJsonInner(client, { models, label, systemPrompt, prompt, schema, temperature = 0.4, maxOutputTokens, validate, onText = () => {}, overloadRetriesMs }, stats) {
   let lastError = null;
   const failed = [];
   // Overloaded (503) / network errors before any output: wait and retry the
@@ -197,7 +251,13 @@ export async function streamJson(client, { models, label, systemPrompt, prompt, 
   // A model that was only BUSY can still answer soon; report that rather than
   // another model's used-up quota ("limit reached" would be misleading).
   let lastBusy = null;
+  const tried = new Set();
   if (order[0] !== models[0]) client.log.warn?.(`[${label}] ${models[0]} quota used up earlier — trying ${order[0]} first`);
+  // Separate limits (not one timer for the whole stream): the first text must
+  // arrive within firstOutputMs, then no gap between chunks may exceed idleMs,
+  // and the whole generation (every attempt and model) ends at deadlineAt.
+  const limits = client.stream ?? { firstOutputMs: client.timeoutMs, idleMs: client.timeoutMs, deadlineMs: DEFAULT_STREAM_DEADLINE_MS };
+  const deadlineAt = Date.now() + limits.deadlineMs;
   for (const model of order) {
    for (let attempt = 0; ; attempt++) {
     const started = Date.now();
@@ -205,9 +265,34 @@ export async function streamJson(client, { models, label, systemPrompt, prompt, 
     let usage = null;
     let finishReason = null;
     let ttfbMs = null;
+    let blockReason = null;
+    let validating = false;
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), client.timeoutMs);
+    let timer = null;
+    let abortedBy = null; // 'first_output' | 'idle' | 'deadline'
+    const arm = (ms, reason) => {
+      clearTimeout(timer);
+      const left = deadlineAt - Date.now();
+      const [wait, why] = left <= ms ? [Math.max(0, left), 'deadline'] : [ms, reason];
+      timer = setTimeout(() => {
+        abortedBy = why;
+        ctl.abort();
+      }, wait);
+    };
+    const timeoutError = () =>
+      abortedBy === 'deadline'
+        ? `stopped at the overall deadline (${limits.deadlineMs}ms)`
+        : abortedBy === 'idle'
+          ? `no output for ${limits.idleMs}ms`
+          : `timed out after ${limits.firstOutputMs}ms waiting for the first output`;
+    arm(limits.firstOutputMs, 'first_output');
     try {
+      if (Date.now() >= deadlineAt) {
+        abortedBy = 'deadline';
+        throw tag(new AiServiceError(timeoutError(), true), { timedOut: true, deadline: true, code: 'AI_TIMEOUT' });
+      }
+      stats.attempts++;
+      stats.models.add(model);
       let res;
       try {
         res = await client.fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
@@ -221,7 +306,10 @@ export async function streamJson(client, { models, label, systemPrompt, prompt, 
           }),
         });
       } catch (err) {
-        throw tag(new AiServiceError(err.name === 'AbortError' ? `timed out after ${client.timeoutMs}ms` : 'network error', true), { transient: true });
+        if (err.name === 'AbortError') {
+          throw tag(new AiServiceError(timeoutError(), true), { transient: abortedBy !== 'deadline', timedOut: true, deadline: abortedBy === 'deadline', code: 'AI_TIMEOUT' });
+        }
+        throw tag(new AiServiceError('network error', true), { transient: true, code: 'AI_NETWORK' });
       }
       if (!res.ok) throw httpFailure(res.status, await res.json().catch(() => ({})), model, client.log);
 
@@ -238,12 +326,20 @@ export async function streamJson(client, { models, label, systemPrompt, prompt, 
             buffer = buffer.slice(cut + 2);
             const data = event.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).join('');
             if (!data) continue;
-            const chunk = JSON.parse(data);
+            let chunk;
+            try {
+              chunk = JSON.parse(data);
+            } catch {
+              throw tag(new GenerationError('The AI returned an invalid response. Nothing was saved.'), { code: 'AI_INVALID_RESPONSE', badChunk: true, partial: text.length > 0 });
+            }
+            if (chunk.promptFeedback?.blockReason) blockReason = chunk.promptFeedback.blockReason;
             const cand = chunk.candidates?.[0];
             const piece = (cand?.content?.parts ?? []).map((p) => p.text ?? '').join('');
             if (piece) {
               if (ttfbMs === null) ttfbMs = Date.now() - started;
               text += piece;
+              // Text is flowing: from now on only the gap between chunks counts.
+              arm(limits.idleMs, 'idle');
               onText(text);
             }
             if (cand?.finishReason) finishReason = cand.finishReason;
@@ -251,36 +347,54 @@ export async function streamJson(client, { models, label, systemPrompt, prompt, 
           }
         }
       } catch (err) {
+        if (err.badChunk) throw err;
+        // Waiting for the first text timed out: nothing was produced, so the
+        // same / next model may still answer (no paid output is thrown away).
+        // At the overall deadline nothing more is tried.
+        if (err.name === 'AbortError' && !text) {
+          const deadline = abortedBy === 'deadline';
+          throw tag(new AiServiceError(timeoutError(), true), { transient: !deadline, deadline, timedOut: true, code: 'AI_TIMEOUT' });
+        }
         // The stream broke after output started: final (no second paid call).
         throw tag(
           new GenerationError(err.name === 'AbortError' ? 'The AI took too long and the stream was stopped. Nothing was saved.' : 'The AI stream was interrupted. Nothing was saved.'),
-          { interrupted: true, partial: text.length > 0 },
+          {
+            interrupted: true,
+            partial: text.length > 0,
+            code: err.name === 'AbortError' && abortedBy === 'deadline' ? 'AI_TIMEOUT' : 'AI_INTERRUPTED',
+            ...(err.name === 'AbortError' ? { timedOut: true, abortedBy } : {}),
+          },
         );
       }
-      if (finishReason === 'SAFETY') throw new GenerationError('The AI declined this request. Try another topic.');
-      if (finishReason === 'MAX_TOKENS') throw new GenerationError('The AI response was cut off before it finished.');
-      if (!text) throw tag(new GenerationError('The AI returned an empty response.'), { transient: true, empty: true });
+      const blocked = classifyFinish({ finishReason, blockReason });
+      if (blocked) throw blocked;
+      if (!text) throw tag(new GenerationError('The AI returned an empty response.'), { transient: true, empty: true, code: 'AI_EMPTY' });
       let json;
       try {
         json = JSON.parse(text);
       } catch {
-        throw new GenerationError('The AI response could not be read.');
+        throw tag(new GenerationError('The AI response could not be read.'), { code: 'AI_INVALID_RESPONSE' });
       }
+      validating = true;
       const value = validate ? validate(json) : json;
       if (failed.length) client.log.warn?.(`[${label}] stream result from ${model} after: ${failed.join('; ')}`);
       return { json: value, model, usage, ttfbMs, aiMs: Date.now() - started };
     } catch (err) {
       lastError = err;
+      tried.add(model);
+      err.stage ??= validating ? 'validating' : text.length > 0 ? 'streaming' : 'before_output';
+      err.fallbackTried = tried.size > 1;
+      err.model ??= model;
       failed.push(`${model}: ${err.message}`);
       client.log.warn?.(`[${label}] ${model} stream: ${err.message}`);
       // Output already reached the student, or a content/validation problem: stop.
       if (text.length > 0 || err instanceof GenerationError && !err.empty) throw err;
-      if (err.permanent) throw err;
+      if (err.permanent || err.deadline) throw err;
       noteModelQuota(model, err);
       if (err.transient) lastBusy = err;
       if (err.quotaExhausted && !(isPerModelQuota(err.quota) && model !== order.at(-1))) throw lastBusy ?? err;
       if (err.transient && attempt < waits.length) {
-        const ms = waits[attempt] + Math.floor(Math.random() * 1000);
+        const ms = Math.min(waits[attempt] + Math.floor(Math.random() * 1000), Math.max(0, deadlineAt - Date.now()));
         client.log.warn?.(`[${label}] ${model} busy — retry ${attempt + 1}/${waits.length} in ${ms}ms`);
         await client.sleep(ms);
         continue;

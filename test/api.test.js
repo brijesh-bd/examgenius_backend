@@ -1189,10 +1189,16 @@ test('gemini client: permanent errors are not retried; 404 skips to next model',
   assert.equal(r.model, 'b');
 });
 
-test('gemini client: cut-off output is never used; timeout retried', async () => {
-  const g = fakeGemini([okResp({ part: 1 }, 'MAX_TOKENS'), 'timeout']);
-  const c = new GeminiJsonClient({ apiKey: 'k', timeoutMs: 1000, fetchImpl: g.fetchImpl, log: quiet, sleep: async () => {} });
-  await assert.rejects(c.generate({ models: ['m'], label: 't', systemPrompt: '', prompt: '', schema: {} }));
+test('gemini client: cut-off output is never used and not retried (no second paid call); timeout retried', async () => {
+  let g = fakeGemini([okResp({ part: 1 }, 'MAX_TOKENS'), okResp({ part: 2 })]);
+  let c = new GeminiJsonClient({ apiKey: 'k', timeoutMs: 1000, fetchImpl: g.fetchImpl, log: quiet, sleep: async () => {} });
+  const cut = await c.generate({ models: ['m'], label: 't', systemPrompt: '', prompt: '', schema: {} }).catch((e) => e);
+  assert.equal(cut.code, 'AI_TRUNCATED');
+  assert.deepEqual(g.seen, ['m']);
+  g = fakeGemini(['timeout', 'timeout']);
+  c = new GeminiJsonClient({ apiKey: 'k', timeoutMs: 1000, fetchImpl: g.fetchImpl, log: quiet, sleep: async () => {} });
+  const slow = await c.generate({ models: ['m'], label: 't', systemPrompt: '', prompt: '', schema: {} }).catch((e) => e);
+  assert.equal(slow.code, 'AI_TIMEOUT');
   assert.deepEqual(g.seen, ['m', 'm']);
 });
 

@@ -4,6 +4,8 @@ import { sampleQuestionBank } from '../data/sampleQuestions.js';
 // Circular import with geminiClient.js is safe: both only use each other's
 // exports inside functions, never at module load.
 import { quotaInfo } from './geminiClient.js';
+import { classifyFinish, classifyHttp } from './aiErrors.js';
+import { errorFields, logAi } from './aiLog.js';
 import { normalizeVisual, visualHash, visualIssues } from './questionVisual.js';
 
 /**
@@ -155,7 +157,6 @@ const RESPONSE_SCHEMA = {
  * 429 (quota exhausted) is NOT here: it fails at once — no retry, no model
  * switch, no sample fallback — so the student is told to try later.
  */
-const RETRYABLE = new Set([500, 502, 503, 504]);
 
 export class GeminiQuestionGenerator {
   constructor({ geminiApiKey, geminiModels, timeoutMs }, fetchImpl = fetch, log = console) {
@@ -194,10 +195,34 @@ Write ${count} exam-level questions for ${exam.name}.`;
   }
 
   async generate(request) {
+    // One structured log line per practice-set generation.
+    const t0 = Date.now();
+    const stats = { attempts: 0, models: [] };
+    try {
+      const r = await this.#generate(request, stats);
+      logAi(this.log, 'ai_generation', {
+        op: 'questions', mode: 'json', outcome: 'ok', model: r.model, primaryModel: this.models[0],
+        attempts: stats.attempts, retries: stats.attempts - 1, fallbackUsed: r.model !== this.models[0],
+        modelsTried: stats.models, durationMs: Date.now() - t0, requested: request.count, delivered: r.questions.length,
+      });
+      return r;
+    } catch (err) {
+      logAi(this.log, 'ai_generation', {
+        op: 'questions', mode: 'json', outcome: 'error', primaryModel: this.models[0], attempts: stats.attempts,
+        retries: Math.max(0, stats.attempts - 1), fallbackUsed: stats.models.length > 1, modelsTried: stats.models,
+        durationMs: Date.now() - t0, requested: request.count, ...errorFields(err),
+      });
+      throw err;
+    }
+  }
+
+  async #generate(request, stats) {
     const prompt = this.buildPrompt(request);
     let lastError = null;
     for (const model of this.models) {
       try {
+        stats.attempts++;
+        stats.models.push(model);
         const raw = await this.#call(model, prompt);
         let questions = this.#validate(raw, request);
         if (questions.length === 0) throw new GenerationError('No valid questions were generated. Please try again.');
@@ -250,38 +275,34 @@ Write ${count} exam-level questions for ${exam.name}.`;
         },
       );
     } catch (err) {
-      throw new AiServiceError(err.name === 'AbortError' ? 'AI request timed out' : 'AI network error', true);
+      throw err.name === 'AbortError'
+        ? Object.assign(new AiServiceError('AI request timed out', true), { transient: true, timedOut: true, code: 'AI_TIMEOUT' })
+        : Object.assign(new AiServiceError('AI network error', true), { transient: true, code: 'AI_NETWORK' });
     } finally {
       clearTimeout(timer);
     }
 
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const msg = body?.error?.message ?? `HTTP ${res.status}`;
-      if (res.status === 429) {
-        const quota = quotaInfo(body, model);
-        throw Object.assign(new AiServiceError(`HTTP 429 ${quota.geminiStatus ?? ''}: ${msg}`.split('\n')[0], true), {
-          quotaExhausted: true,
-          quota,
-          retryAfterSeconds: quota.retryAfterSeconds,
-        });
-      }
-      if (res.status === 400 || res.status === 401 || res.status === 403) {
-        this.log.error?.(`Gemini rejected the request (${res.status}): ${msg} — check GEMINI_API_KEY / model`);
-        throw new AiServiceError('AI service is not configured correctly.', false);
-      }
-      throw new AiServiceError(msg, RETRYABLE.has(res.status) || res.status === 404);
+      // Same classification as every other AI call (HTTP status, never message text).
+      // 404 here moves on to the next model (generate() loop), as before.
+      const err = classifyHttp(res.status, body, { quota: res.status === 429 ? quotaInfo(body, model) : null, log: this.log });
+      if (err.quotaExhausted) err.message = `HTTP 429 ${err.quota?.geminiStatus ?? ''}: ${body?.error?.message ?? ''}`.split('\n')[0];
+      throw err;
     }
 
     const candidate = body?.candidates?.[0];
-    if (!candidate || candidate.finishReason === 'SAFETY') {
-      throw new GenerationError('The AI declined this request. Try different topics.');
+    // Blocked / cut off / empty: from Gemini's finish and block reasons.
+    const blocked = classifyFinish({ finishReason: candidate?.finishReason, blockReason: body?.promptFeedback?.blockReason, hasCandidate: Boolean(candidate) });
+    if (blocked) {
+      if (blocked.code === 'AI_DECLINED') blocked.message = 'The AI declined this request. Try different topics.';
+      throw blocked;
     }
     const text = (candidate.content?.parts ?? []).map((p) => p.text ?? '').join('');
     try {
       return JSON.parse(text);
     } catch {
-      throw new GenerationError('The AI response could not be read. Please try again.');
+      throw Object.assign(new GenerationError('The AI response could not be read. Please try again.'), { code: 'AI_INVALID_RESPONSE' });
     }
   }
 

@@ -21,6 +21,7 @@ import { NOTE_SECTIONS, NOTES_PROMPT_VERSION, completeSystemPrompt, completeUser
 import { GeminiJsonClient, resetModelQuota, streamJson } from '../src/services/geminiClient.js';
 import { parsePartialJson } from '../src/services/partialJson.js';
 import { AiServiceError, GenerationError } from '../src/services/questionGenerator.js';
+import { classifyHttp } from '../src/services/aiErrors.js';
 
 const body = 'Work is done when a force moves its point of application through a displacement. '.repeat(8);
 const fullContent = () => ({
@@ -198,6 +199,8 @@ let db;
 let server;
 let base;
 const tokens = {};
+// Kept so a test can make one MongoDB write fail on purpose.
+const stores = {};
 before(async () => {
   const fresh = await connectDb({ uri: MONGO_URI, db: DB });
   await fresh.db.dropDatabase();
@@ -211,14 +214,14 @@ before(async () => {
     bank: new QuestionBank(db.questionBank, db.sessions),
     subscription: new SubscriptionService(db, config.plans),
     library: new LibraryStore(db),
-    notes: new NotesStore(db),
+    notes: (stores.notes = new NotesStore(db)),
     progress: new LearningProgressStore(db),
     sectionCache: new SectionCache(db),
     sectionJobs: new SectionJobs(db),
-    notesQuota: new NotesQuota(db, { perHour: 500 }),
+    notesQuota: (stores.quota = new NotesQuota(db, { perHour: 500 })),
     sectionGenerator: { generate: async () => { throw new Error('unused'); } },
     notesGenerator: fake,
-    notesCache: new NotesCache(db),
+    notesCache: (stores.cache = new NotesCache(db)),
   });
   await new Promise((r) => (server = app.listen(0, r)));
   base = `http://127.0.0.1:${server.address().port}/api/v1`;
@@ -358,7 +361,7 @@ test('app disconnects mid-stream: generation finishes and saves; reconnect with 
 
 test('AI failure → error event with a specific code; nothing saved; invalid ids → 400 before streaming', async () => {
   const notesBefore = await db.studyNotes.countDocuments({});
-  fake.failNext = new AiServiceError('HTTP 503 UNAVAILABLE: high demand', true);
+  fake.failNext = classifyHttp(503, { error: { status: 'UNAVAILABLE', message: 'high demand' } }, { log: {} });
   const r = await stream('c', req('fail-c-0001', { nodeId: 'gs.physics.light.eye.eye_defects' }));
   const err = r.events.find((e) => e.name === 'error');
   assert.equal(err.data.code, 'AI_OVERLOADED');
@@ -465,4 +468,54 @@ test('another Railway exam, same leaf and content: served from the shared copy (
   assert.equal(done(r).source, 'cache');
   assert.equal(done(r).note.exam?.id ?? done(r).note.examId, 'rrb_alp', 'private Library copy belongs to the student’s exam');
   assert.equal(fake.calls, calls);
+});
+
+// ── MongoDB failures around a successful generation ─────────────────────────
+/** Makes store[method] fail once, then behave normally again. */
+const failOnce = (store, method) => {
+  const real = store[method];
+  store[method] = async () => {
+    store[method] = real;
+    throw new Error('MongoServerSelectionError: connection refused');
+  };
+};
+
+test('save fails after generation: NOTES_SAVE_FAILED (generated, not saved); retry saves from the shared copy without a new AI call', async () => {
+  const node = 'gs.physics.light.eye.eye_defects';
+  const notesBefore = await db.studyNotes.countDocuments({});
+  const calls = fake.calls;
+  failOnce(stores.notes, 'create');
+  const r = await stream('b', req('dbfail-0001', { nodeId: node, protocol: 2 }));
+  const err = r.events.find((e) => e.name === 'error')?.data;
+  assert.equal(err.code, 'NOTES_SAVE_FAILED');
+  assert.equal(err.generated, true);
+  assert.equal(err.saved, false);
+  assert.equal(err.retryable, true);
+  assert.equal(err.cached, true, 'the generated notes are in the shared cache');
+  assert.ok(!r.events.some((e) => e.name === 'done'), 'never "done" without a confirmed save');
+  assert.equal(await db.studyNotes.countDocuments({}), notesBefore);
+  assert.equal(fake.calls, calls + 1);
+  // Retry (same request key): saved from the shared copy, no second AI call.
+  const again = await stream('b', req('dbfail-0001', { nodeId: node, protocol: 2 }));
+  assert.equal(done(again)?.source, 'cache');
+  assert.equal(fake.calls, calls + 1, 'no new AI call');
+  assert.equal(await db.studyNotes.countDocuments({}), notesBefore + 1);
+});
+
+test('shared cache write fails: the generated notes are still saved for the student (paid output never lost)', async () => {
+  const node = 'gs.physics.motion.projectile.projectile_basics';
+  failOnce(stores.cache, 'put');
+  const r = await stream('c', req('cachefail-0001', { nodeId: node, regenerate: true }));
+  const d = done(r);
+  assert.ok(d, JSON.stringify(r.events.find((e) => e.name === 'error')?.data));
+  assert.equal(d.source, 'ai');
+  assert.ok(d.note.id);
+});
+
+test('quota record fails after the note was saved: still "done" (the note exists)', async () => {
+  const node = 'gs.physics.sound.waves.echo';
+  failOnce(stores.quota, 'record');
+  const r = await stream('a', req('quotafail-0001', { nodeId: node, regenerate: true }));
+  assert.equal(done(r)?.source, 'ai');
+  assert.ok(await db.studyNotes.findOne({ requestKey: 'quotafail-0001' }));
 });

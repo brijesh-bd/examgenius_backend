@@ -408,14 +408,17 @@ export class UnavailableNotesGenerator {
 }
 
 export class GeminiNotesGenerator {
-  constructor({ geminiApiKey, notesModels, timeoutMs }, fetchImpl = fetch, log = console) {
+  constructor({ geminiApiKey, notesModels, timeoutMs, stream = null }, fetchImpl = fetch, log = console) {
     // Study notes never use Flash-Lite models (config already filters them).
     this.models = (notesModels ?? []).filter((m) => !isLiteModel(m));
     // Notes are long; give each model more time than a question set.
     this.client = new GeminiJsonClient({
       apiKey: geminiApiKey,
-      // Complete notes can take a few minutes on a busy model.
+      // Non-streamed complete notes can take a few minutes on a busy model.
       timeoutMs: Math.max(timeoutMs, 180_000),
+      // Streamed notes: first output / gap between chunks / overall deadline
+      // (config.ai.stream). Unset → first output and gap = timeoutMs above.
+      stream,
       fetchImpl,
       log,
     });
@@ -455,14 +458,18 @@ export class GeminiNotesGenerator {
           const item = previewBlock(key, value);
           if (item != null) onBlock?.({ key, index, item });
         },
+        // Throttle BEFORE the open section is parsed (see createBlockExtractor).
+        wantsDraft: (key) => key === 'explanation' && Date.now() - lastDraft >= draftEveryMs,
         onDraft: onDraft
           ? ({ key, index, value }) => {
               const now = Date.now();
               if (key !== 'explanation' || now - lastDraft < draftEveryMs) return;
+              // Counted as an attempt even when nothing new is sent, so the
+              // open section is parsed at most once per draftEveryMs.
+              lastDraft = now;
               const draft = previewDraft(value);
               const sig = draft ? `${index}:${draft.body.length}` : '';
               if (!draft || sig === lastDraftKey) return;
-              lastDraft = now;
               lastDraftKey = sig;
               onDraft({ key, index, item: draft });
             }

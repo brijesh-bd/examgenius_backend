@@ -11,7 +11,10 @@
 // only (text up to the last blank line), so readers can start early.
 import { parsePartialJson } from './partialJson.js';
 
-export function createBlockExtractor({ onBlock = () => {}, onDraft = null } = {}) {
+// `wantsDraft(key)` (optional) is asked BEFORE the open element is parsed:
+// parsing it on every chunk would cost O(n) per chunk (O(n²) for a long
+// section) on the event loop, so callers throttle here, not after parsing.
+export function createBlockExtractor({ onBlock = () => {}, onDraft = null, wantsDraft = null } = {}) {
   let pos = 0;
   let depth = 0;
   let inString = false;
@@ -110,7 +113,7 @@ export function createBlockExtractor({ onBlock = () => {}, onDraft = null } = {}
       if (depth === 2 && arrayKey && elementStart < 0 && !/\s/.test(ch)) elementStart = pos; // number / literal
     }
     // Draft of the element being written: finished paragraphs only.
-    if (onDraft && arrayKey && elementStart >= 0 && depth > 2) {
+    if (onDraft && arrayKey && elementStart >= 0 && depth > 2 && (!wantsDraft || wantsDraft(arrayKey))) {
       const partial = parsePartialJson(text.slice(elementStart));
       if (partial && typeof partial === 'object') onDraft({ key: arrayKey, index, value: partial });
     }

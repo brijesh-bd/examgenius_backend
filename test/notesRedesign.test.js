@@ -18,6 +18,7 @@ import { NotesQuota } from '../src/services/notesQuota.js';
 import { NOTE_SECTIONS, NOTES_TEXT_FORMAT, buildNotesPrompt, completeSystemPrompt, tidyText, validateNoteContent } from '../src/services/notesGenerator.js';
 import { TopicSummaryStore, checkSummary } from '../src/services/topicSummary.js';
 import { AiServiceError, GenerationError } from '../src/services/questionGenerator.js';
+import { classifyHttp } from '../src/services/aiErrors.js';
 import { templateFor } from '../src/data/contentTemplates.js';
 import { syllabusFor } from '../src/data/syllabusTrees/index.js';
 
@@ -222,9 +223,10 @@ test('AI failures return specific codes; nothing saved or counted', async () => 
   const before = await db.studyNotes.countDocuments({});
   const quota = await db.aiGenerationLog.countDocuments({});
   const cases = [
-    [new AiServiceError('HTTP 503 UNAVAILABLE: This model is currently experiencing high demand.', true), 503, 'AI_OVERLOADED'],
-    [new AiServiceError('timed out after 180000ms', true), 503, 'AI_TIMEOUT'],
-    [new GenerationError('The AI response was cut off before it finished.'), 502, 'AI_TRUNCATED'],
+    // Errors as the Gemini client tags them (status / finish reason, not message text).
+    [classifyHttp(503, { error: { status: 'UNAVAILABLE', message: 'This model is currently experiencing high demand.' } }), 503, 'AI_OVERLOADED'],
+    [Object.assign(new AiServiceError('timed out after 180000ms', true), { timedOut: true, code: 'AI_TIMEOUT' }), 503, 'AI_TIMEOUT'],
+    [Object.assign(new GenerationError('The AI response was cut off before it finished.'), { code: 'AI_TRUNCATED' }), 502, 'AI_TRUNCATED'],
     [new GenerationError('The AI notes did not cover the whole topic. Nothing was saved; please try again.'), 502, 'AI_INCOMPLETE'],
     [new AiServiceError('AI Study Notes are not available: the server has no AI key configured.', false), 503, 'AI_NOT_CONFIGURED'],
   ];

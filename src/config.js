@@ -18,6 +18,16 @@ const list = (v, fallback) =>
     .map((s) => s.trim())
     .filter(Boolean);
 
+/**
+ * Study-notes model order: GEMINI_NOTES_MODELS (or the primary model), plus
+ * the optional backup models when GEMINI_NOTES_FALLBACK_ENABLED=true.
+ */
+export function notesModelList(e = env) {
+  const base = list(e.GEMINI_NOTES_MODELS, list(e.GEMINI_MODEL, 'gemini-3.8-flash')[0]);
+  if (e.GEMINI_NOTES_FALLBACK_ENABLED !== 'true') return base;
+  return [...base, ...list(e.GEMINI_NOTES_FALLBACK_MODELS, 'gemini-3.5-flash')];
+}
+
 export const config = {
   port: Number(env.PORT ?? 3000),
   isProduction,
@@ -42,7 +52,10 @@ export const config = {
     // Primary only by default: gemini-3.5-flash stays OFF as a fallback until
     // its availability and note quality are verified and approved. Enable it
     // explicitly with GEMINI_NOTES_MODELS=gemini-3.8-flash,gemini-3.5-flash.
-    notesModels: list(env.GEMINI_NOTES_MODELS, list(env.GEMINI_MODEL, 'gemini-3.8-flash')[0])
+    // Optional backup for notes: GEMINI_NOTES_FALLBACK_ENABLED=true appends
+    // GEMINI_NOTES_FALLBACK_MODELS (default gemini-3.5-flash). OFF by default
+    // until its note quality is approved.
+    notesModels: notesModelList(env)
       .filter((m, i, all) => all.indexOf(m) === i)
       .filter((m) => {
         if (!/lite/i.test(m)) return true;
@@ -51,6 +64,15 @@ export const config = {
       }),
     // Per-model request timeout.
     timeoutMs: Number(env.AI_TIMEOUT_MS ?? 40_000),
+    // Streamed generation (notes): separate limits instead of one timer for
+    // the whole stream. firstOutputMs = wait for the first text (per attempt);
+    // idleMs = longest silence between chunks once text flows; deadlineMs =
+    // overall cap for the whole generation, all attempts and models included.
+    stream: {
+      firstOutputMs: Number(env.AI_STREAM_FIRST_OUTPUT_MS ?? 120_000),
+      idleMs: Number(env.AI_STREAM_IDLE_MS ?? 60_000),
+      deadlineMs: Number(env.AI_STREAM_DEADLINE_MS ?? 480_000),
+    },
     // When every model fails, serve labelled sample questions instead of an error.
     fallbackToSamples: (env.AI_FALLBACK_TO_SAMPLES ?? 'true') === 'true',
     // Hard cap per request (any plan); plan limits below are usually lower.
