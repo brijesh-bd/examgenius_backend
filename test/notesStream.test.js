@@ -63,7 +63,7 @@ test('cache key changes with language, syllabus version and prompt version', () 
   assert.notEqual(k(), k({ language: 'hi' }));
   assert.notEqual(k(), k({ syllabusVersion: 2 }));
   assert.notEqual(k(), k({ examId: 'rrb_alp' }));
-  assert.equal(NOTES_PROMPT_VERSION, 6); // v6: structured visuals (new cache keys)
+  assert.equal(NOTES_PROMPT_VERSION, 7); // v7: beginner-first teaching (new cache keys)
 });
 
 // ── Gemini stream client ─────────────────────────────────────────────────────

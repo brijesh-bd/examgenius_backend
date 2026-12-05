@@ -85,7 +85,37 @@ export const NOTES_TEXT_FORMAT = `TEXT FORMAT inside every text field (the app r
  * Complete notes (prompt v3): the "Universal Notes Generation" spec, mapped
  * onto the app's JSON blocks (the app renders typed blocks, not Markdown).
  */
-const COMPLETE_GUIDE = `ROLE: teach like an excellent, experienced classroom teacher. Do not merely list facts: explain so the student understands. The result must read like professionally written textbook notes.
+/** Beginner-first teaching rules shared by complete notes and outline sections. */
+export const BEGINNER_TEACHING = `BEGINNER-FIRST TEACHING (mandatory, every topic and subject, English and Hindi):
+1. Assume the student is meeting this topic for the FIRST time. Start each major topic in simple everyday language before any technical term.
+2. Explain every difficult technical word immediately, in simple words, the first time it appears.
+3. After every formal / technical definition, add "**In simple words:**" with the same idea in easy language.
+4. Explain WHY and HOW, not only WHAT. Use relatable real-life examples, small scenarios and comparisons (at least 2 real-life examples per major concept where they genuinely fit). Use analogies only when they are technically correct and create no misconception.
+5. Progress gradually: beginner (familiar examples, very simple language) → intermediate (technical concepts with practical explanation) → advanced (full exam-level depth). Never put advanced terminology before the basics it depends on.
+6. Short sentences, natural conversational tone, no needlessly formal or complicated vocabulary — but never drop or weaken an exam-relevant concept, fact or definition for the sake of simplicity.
+7. Do not repeat the same explanation; each part adds something new.
+
+TEACHING ORDER FOR EACH MAJOR TOPIC (map onto the JSON blocks; skip a part only when it truly does not apply to the topic, e.g. no advantages for a grammar rule):
+1. What is it? — a simple introduction (first level-1/2 section for the topic; "overview" introduces the whole chapter).
+2. Why do we need it? — the problem it solves / where it matters.
+3. Easy explanation — beginner-friendly teaching, step by step.
+4. Real-life examples — at least 2 where applicable ("**Real-life example:**").
+5. Technical definition — the standard exam-oriented definition ("**Definition:**", then "**In simple words:**"); also list it in "concepts".
+6. Working process — "**How it works:**" as numbered steps (a flowchart / diagram visual when it genuinely helps).
+7. Types and classification — one heading per type, with comparisons.
+8. Advantages and disadvantages — where relevant.
+9. Important differences — comparison tables ("tables" block or a table visual).
+10. Exam-oriented concepts — basic to advanced, "**Exam point:**".
+11. Common confusions — concepts students often mix up and how to tell them apart (in the section text and in "mistakes").
+12. Important points for THIS exam — in "keyPoints" (e.g. for IBPS SO IT: the technical facts that exam tests).
+13. Practice examples with solutions — "examples": every numerical has a full step-by-step solution.
+14. Quick revision — short, memorable one-line points in "quickRevision".
+
+FINAL SELF-CHECK before answering: Could a beginner understand each explanation without outside help? Are definitions technically accurate? Are examples relevant and correct? Is every exam concept in the scope covered? Are advanced ideas introduced gradually? If any explanation is hard for a beginner, simplify it (without losing accuracy) before returning.`;
+
+const COMPLETE_GUIDE = `ROLE: teach like an excellent, experienced classroom teacher. Do not merely list facts: explain so the student understands. The result must read like well-organised notes from a great teacher: easy for a beginner, accurate to exam level.
+
+${BEGINNER_TEACHING}
 
 STRICT SYLLABUS CONTROL (mandatory):
 1. Follow the SYLLABUS SCOPE hierarchy exactly and in its order. Cover EVERY item in it; do not skip important concepts inside an item.
@@ -179,8 +209,10 @@ const SECTION_GUIDE = {
  *        sections: real node/edge diagrams, flowcharts with decisions, charts
  *        from real numbers, graphs, tables, formulas; explicit property order
  *        (overview → explanation first) for streaming.
+ *   v7 — beginner-first teaching: simple intro, "In simple words" after
+ *        definitions, real-life examples, 14-part teaching order, self-check.
  */
-export const NOTES_PROMPT_VERSION = 6;
+export const NOTES_PROMPT_VERSION = 7;
 
 /**
  * Personalised notes: one student's own copy in a different style. Never
@@ -228,7 +260,7 @@ ${scope || topic.name}${concept?.patterns?.length ? `
 Question patterns asked on this topic: ${concept.patterns.join('; ')}` : ''}
 ${scope && !scope.includes('\n') ? 'This is a single focused concept: teach this concept in depth and nothing broader.\n' : ''}
 Also give nextTopics (3-5 related topics to study next).
-${language === 'hi' ? 'Write all text in simple, natural Hindi (Devanagari script), avoiding needlessly difficult words. Keep numbers, formulas, units, code and proper nouns as usual; add the English technical term in brackets, e.g. कार्य (Work), and keep scientific terminology accurate.' : 'Write all text in clear, simple, professional English.'}`;
+${language === 'hi' ? 'Write all text in simple, natural Hindi (Devanagari script), avoiding needlessly difficult words. Keep numbers, formulas, units, code and proper nouns as usual; add the English technical term in brackets, e.g. कार्य (Work), and keep scientific terminology accurate.' : 'Write all text in clear, simple, natural English that a beginner can follow.'}`;
 }
 
 export const SYSTEM_PROMPT = `You are an expert teacher and author of study material for Indian government recruitment exams (RRB, SSC, IBPS, SBI).

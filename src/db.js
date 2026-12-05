@@ -1,6 +1,25 @@
 import { MongoClient } from 'mongodb';
 
 /**
+ * MongoDB may still be starting (e.g. Windows service right after boot), so keep
+ * trying for ~30s instead of exiting on the first refused connection.
+ */
+async function connectWithRetry(uri, { attempts = 6, delayMs = 5000 } = {}) {
+  for (let i = 1; ; i++) {
+    const client = new MongoClient(uri, { serverSelectionTimeoutMS: 5000 });
+    try {
+      await client.connect();
+      return client;
+    } catch (err) {
+      await client.close().catch(() => {});
+      if (i >= attempts) throw err;
+      console.warn(`MongoDB not reachable (attempt ${i}/${attempts}): ${err.message}. Retrying in ${delayMs / 1000}s...`);
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+}
+
+/**
  * Connects to MongoDB and prepares the collections + indexes used by the API.
  *
  * Collections:
@@ -13,8 +32,7 @@ import { MongoClient } from 'mongodb';
  *   usage     – per-student daily counters (_id = "<userId>:<YYYY-MM-DD IST>")
  */
 export async function connectDb({ uri, db: dbName }) {
-  const client = new MongoClient(uri, { serverSelectionTimeoutMS: 8000 });
-  await client.connect();
+  const client = await connectWithRetry(uri);
   const db = client.db(dbName);
 
   const collections = {

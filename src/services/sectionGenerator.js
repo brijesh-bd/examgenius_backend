@@ -1,7 +1,7 @@
 import { NOTES_TEXT_FORMAT } from './notesGenerator.js';
 import { GenerationError, AiServiceError } from './questionGenerator.js';
 import { GeminiJsonClient, isLiteModel } from './geminiClient.js';
-import { RESPONSE_SCHEMA, validateNoteContent } from './notesGenerator.js';
+import { BEGINNER_TEACHING, RESPONSE_SCHEMA, validateNoteContent } from './notesGenerator.js';
 import { MODE_GUIDE, blocksFor, templateFor } from '../data/contentTemplates.js';
 import { checkCoverage, manifestPrompt } from './coverage.js';
 
@@ -15,8 +15,12 @@ import { checkCoverage, manifestPrompt } from './coverage.js';
  *   v2 — subject templates, depth-based modes, manifest concepts, schema v2
  *        (objectives, related concepts, further learning, SQL with output,
  *        derivations, practice exercises, self-reported concept coverage).
+ *   v4 — beginner-first teaching rules (shared BEGINNER_TEACHING).
  */
-export const SECTION_PROMPT_VERSION = 3;
+export const SECTION_PROMPT_VERSION = 4;
+
+/** Quick mode stays compact: the beginner rules without the full teaching order. */
+const QUICK_BEGINNER = 'BEGINNER-FIRST (compact): simple everyday words, explain each technical term immediately, follow each definition with "**In simple words:**", keep every exam-relevant fact accurate.';
 
 /** Shape of the stored section content (part of the cache identity later). */
 export const SECTION_SCHEMA_VERSION = 2;
@@ -100,7 +104,7 @@ export function buildSectionPrompt({ exam, subject, unitName, outline, chapter, 
   const lang =
     language === 'hi'
       ? 'Write all text in Hindi (Devanagari). Keep proper nouns, dates, numbers, formulas, SQL and technical terms accurate; add the English term in brackets where students need it.'
-      : 'Write all text in clear English.';
+      : 'Write all text in clear, simple, natural English that a beginner can follow.';
   const path = section.path?.length ? `${section.path.join(' › ')} › ` : '';
   return `Exam: ${exam.name}
 Subject: ${subject.name}
@@ -113,6 +117,8 @@ ${siblings}
 Write ONLY the marked section, completely. Do not repeat material that belongs to the other sections; mention them only to connect ideas.
 
 Mode: ${MODE_GUIDE[mode]}
+
+${mode === 'quick' ? QUICK_BEGINNER : BEGINNER_TEACHING}
 
 ${template.guide}
 ${partPlan(section)}${manifest ? `\nSYLLABUS COVERAGE FOR THIS SECTION:\n${manifestPrompt(manifest, mode)}\nList in "coveredConcepts" the names of the concepts you covered.\n` : ''}

@@ -1808,7 +1808,7 @@ test('prompt v2: subject template, mode, nested path and manifest concepts', asy
   const { buildSectionPrompt, SECTION_PROMPT_VERSION } = await import('../src/services/sectionGenerator.js');
   const { findOutline } = await import('../src/data/outlines/index.js');
   const { findManifest } = await import('../src/data/manifests/index.js');
-  assert.equal(SECTION_PROMPT_VERSION, 3);
+  assert.equal(SECTION_PROMPT_VERSION, 4);
   const exam = { id: 'ssc_cgl', name: 'SSC CGL' };
 
   const ancient = findOutline('general_awareness.history.ancient', { includeDrafts: true });
@@ -1895,7 +1895,7 @@ test('schema v2: new blocks are sanitised; coverage attached when a manifest is 
 test('prompt v2 changes the shared cache identity (old v1 entries are not served)', async () => {
   const { SECTION_PROMPT_VERSION } = await import('../src/services/sectionGenerator.js');
   const key = SectionCache.key({ unitId: 'u', chapterId: 'c', sectionId: 's', language: 'en', mode: 'complete', outlineVersion: 1, promptVersion: SECTION_PROMPT_VERSION });
-  assert.ok(key.split('|').includes('p3'), key);
+  assert.ok(key.split('|').includes('p4'), key);
 });
 
 // ── Phase D: completeness check, targeted repair, statuses, jobs ───────────
@@ -2091,7 +2091,7 @@ test('API: incomplete after repairs → 422, nothing cached or counted, status +
 
 test('API: another server generating the same section → 202 generating (no second AI call)', async () => {
   const unit = 'general_awareness.history.ancient';
-  const key = SectionCache.key({ unitId: unit, chapterId: 'gupta', sectionId: 'science', language: 'en', mode: 'detailed', syllabusVersion: 1, outlineVersion: 2, manifestVersion: 0, promptVersion: 3, schemaVersion: 2 });
+  const key = SectionCache.key({ unitId: unit, chapterId: 'gupta', sectionId: 'science', language: 'en', mode: 'detailed', syllabusVersion: 1, outlineVersion: 2, manifestVersion: 0, promptVersion: 4, schemaVersion: 2 });
   const jobs = new SectionJobs(db);
   assert.equal(await jobs.acquire(key, 'other-server'), true);
   const calls = fakeSections.calls;
