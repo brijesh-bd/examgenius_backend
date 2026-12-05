@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { logAi, tokenUsage } from './aiLog.js';
 
 import { NOTE_SECTIONS } from './notesGenerator.js';
 import { NotesCache } from './notesCache.js';
@@ -89,8 +90,11 @@ export function registerNotesStream(api, deps) {
         const content = { ...r.content, nextTopics: target.nextTopics };
         const t = Date.now();
         // Personalised notes never touch the shared Standard Notes cache.
+        // A failed cache write never throws the generated (paid) notes away:
+        // the student's own copy is still saved below.
+        let cached = false;
         if (notesCache && variant === 'standard') {
-          await notesCache.put(cacheKey, {
+          cached = await notesCache.put(cacheKey, {
             examId: exam.id,
             targetId: target.targetId,
             language,
@@ -100,10 +104,16 @@ export function registerNotesStream(api, deps) {
             model: r.model,
             usage: r.usage ?? null,
             createdAt: new Date(),
-          });
+          }).then(
+            () => true,
+            (err) => {
+              log.error?.(`[notes-stream] shared cache write failed for ${cacheKey}: ${err?.message}`);
+              return false;
+            },
+          );
         }
         if (lease) await leases.finish(lease, owner, { state: 'done' }).catch(() => {});
-        return { ...r, content, cacheWriteMs: Date.now() - t };
+        return { ...r, content, cached, cacheWriteMs: Date.now() - t };
       } catch (err) {
         if (lease) await leases.finish(lease, owner, { state: 'failed', error: err?.message }).catch(() => {});
         throw err;
@@ -195,6 +205,12 @@ export function registerNotesStream(api, deps) {
     const finish = (note, source, usage = null) => {
       timing.totalMs = Date.now() - started;
       send('done', { source, note: toPublicNote(note), timing });
+      // Structured outcome (the AI call itself is logged by the Gemini client).
+      logAi(log, 'notes_stream', {
+        outcome: 'ok', source, proto, examId: exam.id, targetId: target.targetId, language, variant,
+        saved: true, clientConnected: !closed, totalMs: timing.totalMs, aiMs: timing.aiMs, firstOutputMs: timing.ttfbMs,
+        dbMs: timing.dbMs, tokens: tokenUsage(usage),
+      });
       const u = usage ?? {};
       log.log?.(
         `[notes-stream] ${exam.id} ${target.targetId} ${language} source=${source} proto=${proto} total=${timing.totalMs}ms` +
@@ -259,8 +275,24 @@ export function registerNotesStream(api, deps) {
       timing.dbMs += result.cacheWriteMs ?? 0;
 
       send('status', { stage: 'saving' });
-      const { note, created } = await db(() => save(result.content, result.model));
+      let saved;
+      try {
+        saved = await db(() => save(result.content, result.model));
+      } catch (dbErr) {
+        // Generated, but not saved: say exactly that (never "saved" without
+        // MongoDB's confirmation). A retry with the same request finds the
+        // shared copy when it was cached, so no new AI call is needed then.
+        log.error?.(`[notes-stream] saving the note failed: ${dbErr?.message}`);
+        throw Object.assign(new Error('Your notes were generated, but saving them failed. Please try again.'), {
+          status: 503,
+          code: 'NOTES_SAVE_FAILED',
+          saveFailed: true,
+          cached: Boolean(result.cached),
+        });
+      }
+      const { note, created } = saved;
       // Only the request that started the AI call is counted; joiners got it free.
+      // The note is saved by now: a failed quota record must not turn that into an error.
       if (created && !joined) {
         await db(() =>
           notesQuota.record(userId, {
@@ -271,16 +303,23 @@ export function registerNotesStream(api, deps) {
             ttfbMs: result.ttfbMs,
             usage: result.usage ?? null,
           }),
-        );
+        ).catch((qErr) => log.error?.(`[notes-stream] quota record failed (note saved): ${qErr?.message}`));
       }
       return finish(note, joined ? 'joined' : 'ai', result.usage);
     } catch (err) {
       const ai = aiErrorInfo(err);
       const out = ai
         ? ai.body
-        : { error: err.status ? err.message : 'Something went wrong', code: err.code ?? (err.status === 429 ? 'NOTES_HOURLY' : 'SERVER_ERROR') };
+        : err.saveFailed
+          ? { error: err.message, code: err.code, retryable: true, stage: 'saving', generated: true, saved: false, cached: err.cached }
+          : { error: err.status ? err.message : 'Something went wrong', code: err.code ?? (err.status === 429 ? 'NOTES_HOURLY' : 'SERVER_ERROR') };
       if (!ai && !err.status) log.error?.(err);
       log.log?.(`[notes-stream] ${exam.id} ${target.targetId} ${language} failed after ${Date.now() - started}ms: ${out.code}`);
+      logAi(log, 'notes_stream', {
+        outcome: 'error', proto, examId: exam.id, targetId: target.targetId, language, variant, code: out.code,
+        stage: out.stage ?? null, generated: Boolean(err.saveFailed), saved: false, cached: err.cached ?? null,
+        clientConnected: !closed, totalMs: Date.now() - started,
+      });
       send('error', out);
     } finally {
       clearInterval(ping);

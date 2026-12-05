@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { aiErrorInfo } from './services/aiErrors.js';
+import { requestIdMiddleware } from './services/aiLog.js';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -123,6 +125,8 @@ export function createApp({
   logRequests = false,
 }) {
   const app = express();
+  // Request id for structured AI logs (X-Request-Id in every response).
+  app.use(requestIdMiddleware);
   app.use(helmet());
   app.use(cors());
   app.use(express.json({ limit: '200kb' }));
@@ -2267,46 +2271,9 @@ export function createApp({
   return app;
 }
 
-/**
- * Why an AI call failed, for JSON responses and streamed (SSE) errors alike.
- * null when the error is not an AI error.
- */
-export function aiErrorInfo(err) {
-  if (err instanceof GenerationError) {
-    const code = err.interrupted
-      ? 'AI_INTERRUPTED'
-      : /cut off/i.test(err.message)
-        ? 'AI_TRUNCATED'
-        : /declined/i.test(err.message)
-          ? 'AI_DECLINED'
-          : 'AI_INCOMPLETE';
-    return { status: 502, body: { error: err.message, code } };
-  }
-  if (err instanceof AiServiceError && err.quotaExhausted) {
-    return {
-      status: 503,
-      body: {
-        error: 'The AI service has reached its usage limit. Please try again later.',
-        code: 'AI_QUOTA_EXHAUSTED',
-        details: { retryAfterSeconds: err.retryAfterSeconds ?? null },
-      },
-    };
-  }
-  if (err instanceof AiServiceError) {
-    const msg = String(err.message ?? '');
-    const [code, error] = !err.retryable
-      ? ['AI_NOT_CONFIGURED', msg]
-      : /timed out/i.test(msg)
-        ? ['AI_TIMEOUT', 'The AI took too long to answer. Please try again.']
-        : /\b(503|UNAVAILABLE|overload|high demand)\b/i.test(msg)
-          ? ['AI_OVERLOADED', 'The AI model is overloaded right now (high demand at Google). Please try again in a minute.']
-          : /network/i.test(msg)
-            ? ['AI_NETWORK', 'The server could not reach the AI service. Please try again.']
-            : ['AI_BUSY', 'AI is busy right now. Please try again shortly.'];
-    return { status: 503, body: { error, code } };
-  }
-  return null;
-}
+// Why an AI call failed (JSON and SSE errors): classified from HTTP status and
+// Gemini finish reasons in aiErrors.js. Re-exported for existing importers.
+export { aiErrorInfo };
 
 function httpError(status, message, code) {
   return Object.assign(new Error(message), { status, ...(code ? { code } : {}) });
