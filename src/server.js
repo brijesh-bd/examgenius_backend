@@ -8,6 +8,10 @@ import { UserStore } from './services/userStore.js';
 import { PracticeStore } from './services/practiceStore.js';
 import { createQuestionGenerator } from './services/questionGenerator.js';
 import { QuestionBank } from './services/questionBank.js';
+import { createQuestionTranslator } from './services/questionTranslator.js';
+import { createBilingualGenerator, languagePolicy } from './services/bilingualGeneration.js';
+import { TopicNameStore } from './services/topicNames.js';
+import { startTranslationWorker, translationStatus } from './services/translationWorker.js';
 import { BankPools } from './services/bankPools.js';
 import { QuestionHistory } from './services/learnPractice.js';
 import { RevisionStore, createRevisionGenerator } from './services/quickRevision.js';
@@ -44,12 +48,29 @@ try {
 const aiOutlines = new AiOutlineStore(db);
 await aiOutlines.refresh();
 
-const bank = new QuestionBank(db.questionBank, db.sessions);
-const questionGenerator = createQuestionGenerator(config.ai);
+// Live AI: every new question is written in English, then translated into
+// Hindi (language subjects stay in their one language). Preview mode (no
+// Gemini key) keeps the sample questions, as before.
+const translator = createQuestionTranslator(config.ai, config.bank);
+// The bank translates a missing language on demand (15 questions / 20 s per request).
+const bank = new QuestionBank(db.questionBank, db.sessions, {
+  nearDuplicateThreshold: config.bank.nearDuplicateThreshold,
+  translator,
+  onDemand: config.bank.onDemand,
+});
+// Hindi topic names (AI-translated once, reviewed by admins) for Hindi tests.
+const topicNames = new TopicNameStore(db.db.collection('topic_names'));
+await topicNames.refresh();
+const baseGenerator = createQuestionGenerator(config.ai);
+const questionGenerator = translator
+  ? createBilingualGenerator({ generator: baseGenerator, translator, fixedLangOf: languagePolicy(config.bank) })
+  : baseGenerator;
 const pools = new BankPools({ poolConfig: db.poolConfig, bank: db.questionBank });
 // Mock Paper Bank: AI only tops up the shared bank inside a generation job.
 const paperBank = new PaperBank(db, {
   bank,
+  // Papers are bilingual: missing versions are translated before publishing.
+  translator,
   topUp: createPaperTopUp({
     questionGenerator, bank, pools, examsOf: examsForTopic,
     schemeOf: (examId) => SSC_SCHEMES[examId] ?? BANK_SCHEMES[examId] ?? null,
@@ -87,6 +108,8 @@ const app = createApp({
   mockAnalyzer: createMockAnalyzer(config.ai),
   adminDb: db,
   paperBank,
+  topicNames,
+  translationStatus: () => translationStatus(db, translationWorker),
   revisionGenerator: createRevisionGenerator(config.ai),
   logRequests: true,
 });
@@ -110,6 +133,12 @@ const shutdown = async () => {
 };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
+// Translation job: completes the whole pool in both languages (live AI only).
+const translationWorker = translator && config.bank.translationWorker.enabled
+  ? startTranslationWorker({ db, translator, fixedLangOf: languagePolicy(config.bank), cfg: config.bank.translationWorker })
+  : null;
+if (translationWorker) console.log(`Translation job: on (${config.bank.translationWorker.perRun} questions every ${config.bank.translationWorker.intervalSeconds}s)`);
 
 // Mock Paper Bank worker: runs queued generation jobs and checks inventory.
 // Jobs live in MongoDB, so they survive restarts and the admin closing the app;

@@ -252,58 +252,11 @@ Write ${count} exam-level questions for ${exam.name}.`;
       : new AiServiceError('AI is busy right now. Please try again shortly.', true);
   }
 
-  async #call(model, prompt) {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), this.timeoutMs);
-    let res;
-    try {
-      res = await this.fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-        {
-          method: 'POST',
-          signal: ctl.signal,
-          headers: { 'content-type': 'application/json', 'x-goog-api-key': this.apiKey },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              responseSchema: RESPONSE_SCHEMA,
-              temperature: 0.7,
-            },
-          }),
-        },
-      );
-    } catch (err) {
-      throw err.name === 'AbortError'
-        ? Object.assign(new AiServiceError('AI request timed out', true), { transient: true, timedOut: true, code: 'AI_TIMEOUT' })
-        : Object.assign(new AiServiceError('AI network error', true), { transient: true, code: 'AI_NETWORK' });
-    } finally {
-      clearTimeout(timer);
-    }
-
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      // Same classification as every other AI call (HTTP status, never message text).
-      // 404 here moves on to the next model (generate() loop), as before.
-      const err = classifyHttp(res.status, body, { quota: res.status === 429 ? quotaInfo(body, model) : null, log: this.log });
-      if (err.quotaExhausted) err.message = `HTTP 429 ${err.quota?.geminiStatus ?? ''}: ${body?.error?.message ?? ''}`.split('\n')[0];
-      throw err;
-    }
-
-    const candidate = body?.candidates?.[0];
-    // Blocked / cut off / empty: from Gemini's finish and block reasons.
-    const blocked = classifyFinish({ finishReason: candidate?.finishReason, blockReason: body?.promptFeedback?.blockReason, hasCandidate: Boolean(candidate) });
-    if (blocked) {
-      if (blocked.code === 'AI_DECLINED') blocked.message = 'The AI declined this request. Try different topics.';
-      throw blocked;
-    }
-    const text = (candidate.content?.parts ?? []).map((p) => p.text ?? '').join('');
-    try {
-      return JSON.parse(text);
-    } catch {
-      throw Object.assign(new GenerationError('The AI response could not be read. Please try again.'), { code: 'AI_INVALID_RESPONSE' });
-    }
+  #call(model, prompt) {
+    return callGeminiJson({
+      apiKey: this.apiKey, model, timeoutMs: this.timeoutMs, fetchImpl: this.fetch, log: this.log,
+      system: SYSTEM_PROMPT, prompt, schema: RESPONSE_SCHEMA, temperature: 0.7,
+    });
   }
 
   #validate(raw, { topics, difficulty, count }, already = []) {
@@ -330,6 +283,64 @@ Write ${count} exam-level questions for ${exam.name}.`;
         // Already checked by filterQuestions (canonical shape); absent for normal questions.
         ...(q.visual ? { visual: q.visual } : {}),
       }));
+  }
+}
+
+/**
+ * One Gemini JSON request (structured output). Shared by question generation
+ * and translation: same timeout, error classification and parsing.
+ */
+export async function callGeminiJson({ apiKey, model, timeoutMs, fetchImpl = fetch, log = console, system, prompt, schema, temperature = 0.7 }) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  let res;
+  try {
+    res = await fetchImpl(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: 'POST',
+        signal: ctl.signal,
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: system }] },
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            responseSchema: schema,
+            temperature,
+          },
+        }),
+      },
+    );
+  } catch (err) {
+    throw err.name === 'AbortError'
+      ? Object.assign(new AiServiceError('AI request timed out', true), { transient: true, timedOut: true, code: 'AI_TIMEOUT' })
+      : Object.assign(new AiServiceError('AI network error', true), { transient: true, code: 'AI_NETWORK' });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    // Same classification as every other AI call (HTTP status, never message text).
+    // 404 here moves on to the next model (generate() loop), as before.
+    const err = classifyHttp(res.status, body, { quota: res.status === 429 ? quotaInfo(body, model) : null, log: log });
+    if (err.quotaExhausted) err.message = `HTTP 429 ${err.quota?.geminiStatus ?? ''}: ${body?.error?.message ?? ''}`.split('\n')[0];
+    throw err;
+  }
+
+  const candidate = body?.candidates?.[0];
+  // Blocked / cut off / empty: from Gemini's finish and block reasons.
+  const blocked = classifyFinish({ finishReason: candidate?.finishReason, blockReason: body?.promptFeedback?.blockReason, hasCandidate: Boolean(candidate) });
+  if (blocked) {
+    if (blocked.code === 'AI_DECLINED') blocked.message = 'The AI declined this request. Try different topics.';
+    throw blocked;
+  }
+  const text = (candidate.content?.parts ?? []).map((p) => p.text ?? '').join('');
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw Object.assign(new GenerationError('The AI response could not be read. Please try again.'), { code: 'AI_INVALID_RESPONSE' });
   }
 }
 

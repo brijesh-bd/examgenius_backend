@@ -1,6 +1,83 @@
 import crypto from 'node:crypto';
 
 import { normalizeVisual, visualHash, visualIssues } from './questionVisual.js';
+import { languageModeOf, questionLangOfMode } from '../data/subjectLanguage.js';
+
+// ── Bilingual record ──────────────────────────────────────────────────────────
+//
+// One bank record = one question in BOTH languages:
+//
+//   { _id, examIds[], subjectId, topicId, nodeId, difficulty, stage,
+//     en: { question, options[4], explanation, steps, concept, tip, wrongReasons },
+//     hi: { …same },
+//     correctIndex,            // same for both languages (options match 1:1)
+//     formula, visual,         // language-neutral
+//     sourceLang,              // language the AI wrote it in ('en' for new questions)
+//     translation: { status: 'pending' | 'done' | 'failed', … },
+//     source, status, fingerprint, textKey, createdAt, … }
+//
+// A language block exists only when that language is complete, so "has this
+// language" is `<lang>.question` being present. Records written before this
+// format (one language, flat fields + `language`) are converted by
+// `npm run migrate-bilingual`; the readers below still accept them meanwhile.
+
+export const LANGS = Object.freeze(['en', 'hi']);
+
+/** Text fields that differ per language (everything else is shared). */
+export const LANG_FIELDS = Object.freeze(['question', 'options', 'explanation', 'steps', 'concept', 'tip', 'wrongReasons']);
+
+/** Legacy flat fields that the migration moves into a language block. */
+export const LEGACY_FIELDS = Object.freeze([...LANG_FIELDS, 'language']);
+
+/** Mongo condition: the record has this language (new format or legacy flat). */
+export function hasLang(language) {
+  return {
+    $or: [
+      { [`${language}.question`]: { $type: 'string' } },
+      { language, question: { $type: 'string' } },
+      // Language subjects (English / Hindi Language) exist in one language only
+      // and are served in it whatever the student picked.
+      { fixedLang: { $in: LANGS } },
+    ],
+  };
+}
+
+/** The [language] block of a record (new or legacy), or null if it has none. */
+export function langBlock(d, language) {
+  if (!d || !language) return null;
+  if (d[language]?.question != null) return d[language];
+  if (d.language === language && d.question != null) {
+    return Object.fromEntries(LANG_FIELDS.map((f) => [f, d[f] ?? (f === 'steps' ? [] : null)]));
+  }
+  return null;
+}
+
+/** Languages a record can be served in. */
+export const langsOf = (d) => LANGS.filter((l) => langBlock(d, l));
+
+/** Language the record was written in (legacy records: their only language). */
+export const sourceLangOf = (d) => d.sourceLang ?? d.language ?? langsOf(d)[0] ?? 'en';
+
+/**
+ * Pure conversion of one legacy record to the bilingual format (a Mongo
+ * update), or null when it is already converted. Nothing is dropped: every
+ * legacy text field goes into the block of its language, and the other
+ * language is marked for translation.
+ */
+export function migrateDoc(d) {
+  if (d.language == null || d.question == null) return null;
+  const lang = d.language;
+  const other = LANGS.find((l) => l !== lang);
+  return {
+    $set: {
+      [lang]: langBlock(d, lang),
+      sourceLang: lang,
+      translation: d[other]?.question != null ? { status: 'done' } : { status: 'pending', to: other },
+      migratedAt: new Date(),
+    },
+    $unset: Object.fromEntries(LEGACY_FIELDS.map((f) => [f, ''])),
+  };
+}
 
 /**
  * Node ids a concept-scoped request may use: the selected leaf (direct) plus
@@ -33,9 +110,25 @@ export class QuestionBank {
    * @param {import('mongodb').Collection} bank
    * @param {import('mongodb').Collection} sessions
    */
-  constructor(bank, sessions) {
+  /**
+   * @param translator optional (live AI): fills a missing language on demand
+   * @param onDemand per-request cap of on-demand translation
+   */
+  constructor(bank, sessions, { nearDuplicateThreshold = 0.85, translator = null, onDemand = { maxQuestions: 15, maxMs: 20000 }, maxTranslationAttempts = 3 } = {}) {
     this.bank = bank;
     this.sessions = sessions;
+    this.nearDuplicateThreshold = nearDuplicateThreshold;
+    this.translator = translator;
+    this.onDemand = onDemand;
+    this.maxTranslationAttempts = maxTranslationAttempts;
+  }
+
+  /**
+   * On-demand translation budget for ONE request (shared by every pick of
+   * that request): at most `maxQuestions` questions within `maxMs`.
+   */
+  budget({ maxQuestions = this.onDemand.maxQuestions, maxMs = this.onDemand.maxMs } = {}) {
+    return { left: maxQuestions, deadline: Date.now() + maxMs };
   }
 
   /** Bank ids this student met in their last [limit] tests. */
@@ -53,15 +146,23 @@ export class QuestionBank {
   /**
    * Up to [count] unseen AI questions for these topics/level/language,
    * spread across the requested topics as evenly as the bank allows.
+   *
+   * Every returned question is in [language] (or is a language-subject
+   * question, which has one language by design). When the set is short and a
+   * translator is configured, questions still waiting for that language are
+   * translated on the spot (within [budget]), saved, then served; a question
+   * whose translation fails is skipped — never served in the wrong language.
    */
-  async pick({ topicIds, nodeIds = null, inheritedNodeIds = [], includeUntagged = false, difficulty, language, count, excludeIds = [], eligibleOnly = false, examId = null, stage = null }) {
+  async pick({ topicIds, nodeIds = null, inheritedNodeIds = [], includeUntagged = false, difficulty, language, count, excludeIds = [], eligibleOnly = false, examId = null, stage = null, budget = undefined }) {
     if (count <= 0 || topicIds.length === 0) return [];
     // Practice keeps its old pool (minus rejected); mock tests use approved only.
-    const base = { language, source: 'ai', _id: { $nin: excludeIds }, ...(eligibleOnly ? ELIGIBLE : NOT_REJECTED), ...scopeFilter({ examId, stage }) };
-    if (difficulty && difficulty !== 'mixed') base.difficulty = difficulty;
+    const common = { source: 'ai', _id: { $nin: excludeIds }, ...(eligibleOnly ? ELIGIBLE : NOT_REJECTED), ...scopeFilter({ examId, stage }) };
+    if (difficulty && difficulty !== 'mixed') common.difficulty = difficulty;
     // Concept-scoped sets only use questions tagged with one of those concepts
     // (direct) or with a node between the selection and those concepts (inherited).
-    if (nodeIds) base.$and = [nodeScope(nodeIds, inheritedNodeIds, includeUntagged)];
+    const nodeCond = nodeIds ? [nodeScope(nodeIds, inheritedNodeIds, includeUntagged)] : [];
+    // hasLang() and nodeScope() are both $or conditions, so they go in $and.
+    const base = { ...common, $and: [hasLang(language), ...nodeCond] };
     const perTopic = Math.ceil(count / topicIds.length);
     const picked = [];
     for (const topicId of topicIds) {
@@ -82,7 +183,85 @@ export class QuestionBank {
       picked.push(...more);
     }
     shuffle(picked);
-    return picked.slice(0, count).map(fromBankDoc);
+    const out = picked.slice(0, count).map((d) => fromBankDoc(d, language)).filter((q) => servableIn(q, language));
+    if (out.length < count && this.translator) {
+      const missing = {
+        ...common,
+        topicId: { $in: topicIds },
+        _id: { $nin: [...excludeIds, ...out.map((q) => q.bankId)] },
+        [`${language}.question`]: { $exists: false },
+        fixedLang: { $exists: false },
+        'translation.status': 'pending',
+        ...(nodeCond.length ? { $and: nodeCond } : {}),
+      };
+      const b = budget ?? this.budget();
+      const want = Math.min(b.left, (count - out.length) * 2);
+      if (want > 0) {
+        const docs = await this.bank.aggregate([{ $match: missing }, { $sample: { size: want } }]).toArray();
+        const done = await this.translateDocs(docs, language, b);
+        out.push(...done.slice(0, count - out.length).map((d) => fromBankDoc(d, language)));
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Adds [to] to these records (translation checked like any translation),
+   * saves it, and returns the records that now have it. Failures are counted
+   * on the record (status 'failed' after maxTranslationAttempts); an AI outage
+   * or the end of [budget] just stops (nothing is marked).
+   */
+  async translateDocs(docs, to, budget = null, translator = this.translator) {
+    if (!translator) return [];
+    const ok = [];
+    const groups = new Map();
+    for (const d of docs) {
+      if (langBlock(d, to)) {
+        ok.push(d);
+        continue;
+      }
+      const from = sourceLangOf(d);
+      if (from === to || !langBlock(d, from) || d.fixedLang === 'hi') continue;
+      const mode = d.fixedLang === 'en' ? 'explanation' : 'full';
+      const key = `${from}|${mode}`;
+      groups.set(key, [...(groups.get(key) ?? []), d]);
+    }
+    for (const [key, list] of groups) {
+      const [from, mode] = key.split('|');
+      for (let i = 0; i < list.length; i += 10) {
+        if (budget && (budget.left <= 0 || Date.now() >= budget.deadline)) return ok;
+        const batch = list.slice(i, i + 10).slice(0, budget ? budget.left : 10);
+        if (budget) budget.left -= batch.length;
+        const flat = batch.map((d) => ({ ...langBlock(d, from), correctIndex: d.correctIndex, topicId: d.topicId, subjectId: d.subjectId ?? null, difficulty: d.difficulty }));
+        let results;
+        try {
+          const call = translator.translate({ questions: flat, from, to, mode });
+          results = budget ? await withDeadline(call, budget.deadline) : await call;
+        } catch {
+          return ok; // AI unavailable / out of time: skip, the backfill will retry
+        }
+        for (const [k, d] of batch.entries()) {
+          const r = results[k];
+          if (r?.block) {
+            const translation = { status: 'done', at: new Date(), model: translator.model ?? null, ...(mode === 'explanation' ? { mode } : {}) };
+            const src = langBlock(d, from);
+            const block = mode === 'explanation' ? { ...r.block, question: src.question, options: [...src.options] } : r.block;
+            const u = await this.bank.updateOne({ _id: d._id, [`${to}.question`]: { $exists: false } }, { $set: { [to]: block, translation } });
+            if (u.matchedCount) ok.push({ ...d, [to]: block, translation });
+          } else {
+            const attempts = (d.translation?.attempts ?? 0) + 1;
+            await this.bank.updateOne({ _id: d._id, 'translation.status': 'pending' }, {
+              $set: {
+                'translation.attempts': attempts,
+                'translation.lastError': String(r?.error ?? 'missing').slice(0, 300),
+                ...(attempts >= this.maxTranslationAttempts ? { 'translation.status': 'failed' } : {}),
+              },
+            });
+          }
+        }
+      }
+    }
+    return ok;
   }
 
   /**
@@ -90,9 +269,9 @@ export class QuestionBank {
    * this student's recent tests). Used to check a bank set BEFORE creating it.
    */
   async availability({ topicIds, nodeIds = null, inheritedNodeIds = [], includeUntagged = false, difficulty, language, seenIds = [], examId = null, stage = null }) {
-    const match = { language, source: 'ai', topicId: { $in: topicIds }, ...NOT_REJECTED, ...scopeFilter({ examId, stage }) };
+    const match = { source: 'ai', topicId: { $in: topicIds }, ...NOT_REJECTED, ...scopeFilter({ examId, stage }) };
     if (difficulty && difficulty !== 'mixed') match.difficulty = difficulty;
-    if (nodeIds) match.$and = [nodeScope(nodeIds, inheritedNodeIds, includeUntagged)];
+    match.$and = [hasLang(language), ...(nodeIds ? [nodeScope(nodeIds, inheritedNodeIds, includeUntagged)] : [])];
     const [total, seen] = await Promise.all([
       this.bank.countDocuments(match),
       seenIds.length ? this.bank.countDocuments({ ...match, _id: { $in: seenIds } }) : 0,
@@ -102,67 +281,106 @@ export class QuestionBank {
     const inherited = nodeIds
       ? total - (await this.bank.countDocuments({ ...match, $and: [...(match.$and ?? []), { nodeId: { $in: nodeIds } }] }))
       : 0;
-    return { total, unseen: total - seen, direct: total - inherited, inherited };
+    // Not yet in [language] but translatable on demand (live AI only).
+    const translatable = this.translator
+      ? await this.bank.countDocuments({
+        source: 'ai', topicId: { $in: topicIds }, ...NOT_REJECTED, ...scopeFilter({ examId, stage }),
+        ...(difficulty && difficulty !== 'mixed' ? { difficulty } : {}),
+        [`${language}.question`]: { $exists: false }, fixedLang: { $exists: false }, 'translation.status': 'pending',
+        ...(nodeIds ? { $and: [nodeScope(nodeIds, inheritedNodeIds, includeUntagged)] } : {}),
+      })
+      : 0;
+    return { total, unseen: total - seen, direct: total - inherited, inherited, translatable };
   }
 
   /**
    * A full bank set: unseen questions first; when those run out, questions
    * the student has met before (never more than the bank holds).
+   *
+   * `repeatOrder` (bank ids, most useful first: wrong answers, then the ones
+   * seen longest ago) orders the repeats; without it they are random, as before.
+   * The result carries `repeats`: how many questions were already seen.
    */
-  async pickSet({ topicIds, nodeIds = null, inheritedNodeIds = [], includeUntagged = false, difficulty, language, count, seenIds = [], examId = null, stage = null }) {
-    const fresh = await this.pick({ topicIds, nodeIds, inheritedNodeIds, includeUntagged, difficulty, language, count, excludeIds: seenIds, examId, stage });
-    if (fresh.length >= count) return fresh;
-    const again = await this.pick({
-      topicIds,
-      nodeIds,
-      inheritedNodeIds,
-      includeUntagged,
-      difficulty,
-      language,
-      examId,
-      stage,
-      count: count - fresh.length,
-      excludeIds: fresh.map((q) => q.bankId),
-    });
-    return [...fresh, ...again];
+  async pickSet({ topicIds, nodeIds = null, inheritedNodeIds = [], includeUntagged = false, difficulty, language, count, seenIds = [], repeatOrder = null, examId = null, stage = null, budget = undefined }) {
+    const scope = { topicIds, nodeIds, inheritedNodeIds, includeUntagged, difficulty, language, examId, stage, budget };
+    const fresh = await this.pick({ ...scope, count, excludeIds: seenIds });
+    if (fresh.length >= count) return Object.assign(fresh, { repeats: 0 });
+    let again = [];
+    if (repeatOrder?.length) {
+      // Ordered repeats among the seen questions that match this request.
+      const rank = new Map(repeatOrder.map((id, i) => [id, i]));
+      const ids = await this.#matchingIds(scope, repeatOrder);
+      const ordered = ids.sort((x, y) => rank.get(x) - rank.get(y)).slice(0, count - fresh.length);
+      const docs = new Map((await this.bank.find({ _id: { $in: ordered } }).toArray()).map((d) => [d._id, d]));
+      again = ordered.filter((id) => docs.has(id)).map((id) => fromBankDoc(docs.get(id), language));
+    }
+    if (fresh.length + again.length < count) {
+      again.push(...(await this.pick({ ...scope, count: count - fresh.length - again.length, excludeIds: [...fresh, ...again].map((q) => q.bankId) })));
+    }
+    return Object.assign([...fresh, ...again], { repeats: again.length });
+  }
+
+  /** Ids among [ids] that match a pick scope (same filters as pick). */
+  async #matchingIds({ topicIds, nodeIds, inheritedNodeIds, includeUntagged, difficulty, language, examId, stage }, ids) {
+    const match = { _id: { $in: ids }, source: 'ai', topicId: { $in: topicIds }, ...NOT_REJECTED, ...scopeFilter({ examId, stage }) };
+    if (difficulty && difficulty !== 'mixed') match.difficulty = difficulty;
+    match.$and = [hasLang(language), ...(nodeIds ? [nodeScope(nodeIds, inheritedNodeIds, includeUntagged)] : [])];
+    return (await this.bank.find(match, { projection: { _id: 1 } }).toArray()).map((d) => d._id);
   }
 
   /**
-   * Stores AI questions (skipping duplicates) and returns them with their
-   * `bankId`, ready to put into a session.
+   * Stores AI questions and returns them with their `bankId`, ready to put
+   * into a session. Each question is stored in its own source language
+   * (`q.sourceLang`, else [language]) with its validated translation, if any.
+   *
+   * Near-duplicates of a stored question of the same topic (or of an earlier
+   * question in this batch) are NOT saved and not returned.
+   *
+   * `serveIn`: return each question in this language; questions without it
+   * (translation failed / pending) are left out of the returned list.
    */
-  async add(questions, { examId, language, model, subjectOf = () => null, examsOf = () => [examId], stage = null, pools = null }) {
-    if (!pools) return this.#add(questions, { examId, language, model, subjectOf, examsOf, stage });
+  async add(questions, { examId, language, model, subjectOf = () => null, examsOf = () => [examId], stage = null, pools = null, serveIn = null }) {
+    const opts = { examId, language, model, subjectOf, examsOf, stage, serveIn };
+    if (!pools) return this.#add(questions, opts);
     // Capacity recheck: count + insert under the pool locks, so parallel
     // generations never approve past a pool's target.
-    const keys = questions.map((q) => pools.constructor.lockKey({ topicId: q.topicId, language, difficulty: q.difficulty }));
-    return pools.withLock(keys, () => this.#add(questions, { examId, language, model, subjectOf, examsOf, stage, pools }));
+    const keys = questions.map((q) => pools.constructor.lockKey({ topicId: q.topicId, difficulty: q.difficulty }));
+    return pools.withLock(keys, () => this.#add(questions, { ...opts, pools }));
   }
 
-  async #add(questions, { examId, language, model, subjectOf, examsOf, stage, pools = null }) {
+  async #add(questions, { examId, language, model, subjectOf, examsOf, stage, serveIn, pools = null }) {
     const now = new Date();
-    // Near-duplicates: same question text in the same language (options may differ).
+    const srcOf = (q) => q.sourceLang ?? language;
     const keys = questions.map((q) => questionKey(q));
-    const twins = new Map(
-      (await this.bank
-        .find({ language, textKey: { $in: keys } }, { projection: { textKey: 1 } })
-        .toArray()).map((d) => [d.textKey, d._id]),
-    );
-    // Free room per pool (topic × language × difficulty), from the database.
+    // Near-duplicates: compared with every stored question of the same topic.
+    const stored = await this.bank
+      .find(
+        { topicId: { $in: [...new Set(questions.map((q) => q.topicId))] }, status: { $ne: 'rejected' } },
+        { projection: { topicId: 1, en: 1, hi: 1, language: 1, question: 1, visual: 1 } },
+      )
+      .toArray();
+    const known = stored.map((d) => ({ topicId: d.topicId, texts: Object.fromEntries(LANGS.map((l) => [l, langBlock(d, l)?.question])), v: visualHash(d.visual) }));
+    // Free room per pool (topic x difficulty), from the database.
     const room = new Map();
     if (pools) {
       for (const q of questions) {
         const k = `${q.topicId}|${q.difficulty}`;
         if (room.has(k)) continue;
-        const r = await pools.room({ topicId: q.topicId, language, difficulty: q.difficulty }, q.subjectId ?? subjectOf(q.topicId));
+        const r = await pools.room({ topicId: q.topicId, difficulty: q.difficulty }, q.subjectId ?? subjectOf(q.topicId));
         room.set(k, r.room);
       }
     }
-    const docs = questions.map((q, i) => {
-      const issues = qualityIssues(q, language);
+    const docs = [];
+    const kept = [];
+    questions.forEach((q0, i) => {
+      // Language subjects follow their languageMode whoever stores the question.
+      const sid = q0.subjectId ?? subjectOf(q0.topicId);
+      const q = { ...q0, fixedLang: q0.fixedLang ?? questionLangOfMode(languageModeOf(sid, q0.topicId)) };
+      const lang = srcOf(q);
+      const opts = { threshold: this.nearDuplicateThreshold, visualA: visualHash(q.visual) };
+      if (known.some((k) => k.topicId === q.topicId && isNearDuplicate(q.question, k.texts[lang], { ...opts, visualB: k.v }))) return; // skipped, never saved
+      const issues = qualityIssues(q, lang);
       if (q.validation?.status !== 'passed') issues.push('not_validated');
-      const duplicateOf = twins.get(keys[i]) ?? null;
-      if (duplicateOf) issues.push('near_duplicate');
       // Pool full: keep the question, but for admin review (never auto-approved past target).
       const k = `${q.topicId}|${q.difficulty}`;
       if (!issues.length && pools) {
@@ -171,19 +389,26 @@ export class QuestionBank {
         else room.set(k, left - 1);
       }
       // Shared mock tests only use approved questions; anything doubtful waits for an admin.
-      return {
-        ...bankDoc(q, { examId, language, model, now }),
+      docs.push({
+        ...bankDoc(q, { examId, language: lang, model, now }),
         examIds: [...new Set([examId, ...examsOf(q.topicId)])].filter(Boolean),
         stage,
         textKey: keys[i],
         subjectId: q.subjectId ?? subjectOf(q.topicId),
         status: issues.length ? 'pending' : 'approved',
         qualityIssues: issues,
-        duplicateOf,
+        duplicateOf: null,
         reportCount: 0,
-      };
+      });
+      kept.push(q);
+      known.push({ topicId: q.topicId, texts: { [lang]: q.question }, v: visualHash(q.visual) });
     });
-    return this.#insert(docs, questions);
+    const out = await this.#insert(docs, kept);
+    if (!serveIn) return out;
+    // In the student's language, from the stored record (both languages attached).
+    return docs
+      .map((d, i) => (langBlock(d, serveIn) || d.fixedLang ? { ...fromBankDoc(d, serveIn), id: out[i].id ?? crypto.randomUUID() } : null))
+      .filter(Boolean);
   }
 
   async #insert(docs, questions) {
@@ -211,7 +436,7 @@ export class QuestionBank {
   async eligibleCounts({ topicIds, language, examId = null, stage = null }) {
     const rows = await this.bank
       .aggregate([
-        { $match: { language, source: 'ai', topicId: { $in: topicIds }, ...ELIGIBLE, ...scopeFilter({ examId, stage }) } },
+        { $match: { source: 'ai', topicId: { $in: topicIds }, ...ELIGIBLE, ...scopeFilter({ examId, stage }), $and: [hasLang(language)] } },
         { $group: { _id: { t: '$topicId', d: '$difficulty' }, n: { $sum: 1 } } },
       ])
       .toArray();
@@ -229,11 +454,11 @@ export class QuestionBank {
    * [count] distinct approved questions: unseen first, then seen; difficulty
    * null = any level. Never returns duplicates (excludeIds grows as it picks).
    */
-  async pickEligible({ topicIds, difficulty = null, language, count, excludeIds = [], seenIds = [], examId = null, stage = null }) {
-    const fresh = await this.pick({ topicIds, difficulty, language, count, excludeIds: [...excludeIds, ...seenIds], eligibleOnly: true, examId, stage });
+  async pickEligible({ topicIds, difficulty = null, language, count, excludeIds = [], seenIds = [], examId = null, stage = null, budget = undefined }) {
+    const fresh = await this.pick({ topicIds, difficulty, language, count, excludeIds: [...excludeIds, ...seenIds], eligibleOnly: true, examId, stage, budget });
     if (fresh.length >= count) return fresh;
     const again = await this.pick({
-      topicIds, difficulty, language, count: count - fresh.length, examId, stage,
+      topicIds, difficulty, language, count: count - fresh.length, examId, stage, budget,
       excludeIds: [...excludeIds, ...fresh.map((q) => q.bankId)], eligibleOnly: true,
     });
     return [...fresh, ...again];
@@ -248,7 +473,8 @@ export class QuestionBank {
       this.bank.countDocuments(q),
       this.bank.find(q).sort({ reportCount: -1, createdAt: -1 }).skip((page - 1) * pageSize).limit(pageSize).toArray(),
     ]);
-    return { total, page, pageSize, items };
+    // Admin screens read flat text: show the source language, keep both blocks.
+    return { total, page, pageSize, items: items.map(flatForAdmin) };
   }
 
   /** approve / reject; an admin may fix the answer key at the same time. */
@@ -257,7 +483,8 @@ export class QuestionBank {
     if (!doc) return null;
     const set = { status: action === 'approve' ? 'approved' : 'rejected', reviewedAt: new Date(), reviewedBy: reviewer };
     if (correctIndex !== null) {
-      if (correctIndex < 0 || correctIndex >= doc.options.length) throw new Error('correctIndex out of range');
+      const n = langBlock(doc, sourceLangOf(doc))?.options?.length ?? 0;
+      if (correctIndex < 0 || correctIndex >= n) throw new Error('correctIndex out of range');
       set.correctIndex = correctIndex;
     }
     await this.bank.updateOne({ _id: id }, { $set: set });
@@ -297,6 +524,30 @@ export function textKey(text) {
   return String(text ?? '').toLowerCase().replace(/[\s\p{P}]+/gu, ' ').trim();
 }
 
+const NUM = /^-?\d+(?:[.,]\d+)*$/;
+
+/**
+ * Near-duplicate test for two question texts of the same topic and language:
+ * the same numbers (as a multiset) AND word overlap (Jaccard) >= threshold.
+ * "20% of 40" vs "30% of 40" are different questions (numbers differ); a
+ * rephrased copy with the same numbers is a near-duplicate. Charts / tables
+ * must also carry the same data.
+ */
+export function isNearDuplicate(a, b, { threshold = 0.85, visualA = null, visualB = null } = {}) {
+  if (!a || !b) return false;
+  if ((visualA || visualB) && visualA !== visualB) return false;
+  const ta = textKey(a).split(' ').filter(Boolean);
+  const tb = textKey(b).split(' ').filter(Boolean);
+  const nums = (t) => t.filter((w) => NUM.test(w)).sort().join('|');
+  if (nums(ta) !== nums(tb)) return false;
+  const wa = new Set(ta.filter((w) => !NUM.test(w)));
+  const wb = new Set(tb.filter((w) => !NUM.test(w)));
+  if (!wa.size && !wb.size) return true;
+  let inter = 0;
+  for (const w of wa) if (wb.has(w)) inter++;
+  return inter / (wa.size + wb.size - inter) >= threshold;
+}
+
 /**
  * Near-duplicate key of a whole question: its text, plus its chart / table
  * when it has one ("Study the bar graph…" with different data is a different
@@ -334,30 +585,45 @@ export function qualityIssues(q, language) {
 }
 
 function bankDoc(q, { examId, language, model, now }) {
+  const other = LANGS.find((l) => l !== language);
+  // Hindi Language: one language by design. English Language: the Hindi
+  // block keeps the English question / options with a Hindi explanation.
+  const keep = Boolean(q.translations?.[other]?.question) && q.fixedLang !== 'hi';
+  const mode = q.fixedLang === 'en' ? { mode: 'explanation' } : {};
   return {
       _id: crypto.randomUUID(),
       fingerprint: fingerprint(language, q),
       source: 'ai',
       examId,
-      language,
       model: model ?? null,
       topicId: q.topicId,
       nodeId: q.nodeId ?? null,
       validation: q.validation ?? null,
       difficulty: q.difficulty,
-      question: q.question,
-      options: q.options,
+      [language]: Object.fromEntries(LANG_FIELDS.map((f) => [f, q[f] ?? (f === 'steps' ? [] : null)])),
+      // Translation provided with the question (same option order), when any.
+      // English Language: the Hindi version always carries the English question and options.
+      ...(keep ? { [other]: q.fixedLang === 'en' ? { ...q.translations[other], question: q.question, options: [...q.options] } : q.translations[other] } : {}),
+      sourceLang: language,
+      // Language subjects: the language of the question text, whatever the test language.
+      ...(q.fixedLang ? { fixedLang: q.fixedLang } : {}),
+      translation: q.fixedLang === 'hi'
+        ? { status: 'not_applicable' }
+        : keep
+          ? { status: 'done', at: now, ...mode }
+          : { status: 'pending', to: other, ...mode, ...(q.translationError ? { lastError: String(q.translationError).slice(0, 300) } : {}) },
       correctIndex: q.correctIndex,
-      explanation: q.explanation,
       formula: q.formula ?? null,
-      steps: q.steps ?? [],
-      concept: q.concept ?? null,
-      tip: q.tip ?? null,
-      wrongReasons: q.wrongReasons ?? null,
       // Chart / table data (only when the question has one; validated shape).
       ...(normalizeVisual(q.visual).visual ? { visual: normalizeVisual(q.visual).visual } : {}),
       createdAt: now,
   };
+}
+
+/** Admin review row: flat text of the source language, plus both blocks. */
+function flatForAdmin(d) {
+  const lang = sourceLangOf(d);
+  return { ...d, ...langBlock(d, lang), language: lang, languages: langsOf(d) };
 }
 
 /**
@@ -373,7 +639,9 @@ export function fingerprint(language, q) {
     .digest('hex');
 }
 
-function fromBankDoc(d) {
+/** Session question in one language (a record lacking it is never picked). */
+export function fromBankDoc(d, language = sourceLangOf(d)) {
+  const t = langBlock(d, language) ?? langBlock(d, d.fixedLang) ?? langBlock(d, sourceLangOf(d));
   return {
     id: crypto.randomUUID(), // per-session id; bankId links back to the bank
     bankId: d._id,
@@ -382,17 +650,52 @@ function fromBankDoc(d) {
     nodeId: d.nodeId ?? null,
     validation: d.validation ?? null,
     difficulty: d.difficulty,
-    question: d.question,
-    options: d.options,
+    question: t.question,
+    options: t.options,
     correctIndex: d.correctIndex,
-    explanation: d.explanation,
+    explanation: t.explanation,
     formula: d.formula,
-    steps: d.steps,
-    concept: d.concept,
-    tip: d.tip,
-    wrongReasons: d.wrongReasons,
+    steps: t.steps,
+    concept: t.concept,
+    tip: t.tip,
+    wrongReasons: t.wrongReasons,
     visual: d.visual ?? null,
+    // Every language the record has: the session keeps them, so the app can
+    // switch language mid-test with the same question ids.
+    i18n: Object.fromEntries(langsOf(d).map((l) => [l, langBlock(d, l)])),
+    lang: langBlock(d, language) ? language : (d.fixedLang ?? sourceLangOf(d)),
+    // Language subjects: question text in this one language in every test.
+    fixedLang: d.fixedLang ?? null,
   };
+}
+
+/**
+ * May this question appear in a [lang] test? Only in [lang], or a language
+ * subject question (English Language in a Hindi test, Hindi Language in an
+ * English test), which exists in one language by design.
+ */
+export const servableIn = (q, lang) => q.lang === lang || Boolean(q.fixedLang);
+
+/**
+ * A stored session / paper question shown in [lang]: its [lang] text when it
+ * has one (same id, answer key and options order), else unchanged.
+ */
+export function inLanguage(q, lang) {
+  const t = q.i18n?.[lang];
+  return t ? { ...q, ...t, lang } : q;
+}
+
+/** Questions of a [lang] test that break the language rule (should be none). */
+export const languageViolations = (questions, lang) => questions.filter((q) => !servableIn(q, lang));
+
+function withDeadline(promise, deadline) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('translation time budget used up')), Math.max(0, deadline - Date.now()));
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 function shuffle(a) {

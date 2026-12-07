@@ -95,6 +95,44 @@ export const config = {
     // Admins only: show draft outlines without ?preview=1 (development).
     showDraftOutlines: env.NOTES_SHOW_DRAFT_OUTLINES === 'true',
   },
+  // Shared question bank (bilingual records, fixed pool per topic).
+  bank: {
+    pool: {
+      // Target of approved, unique questions per topic (both languages are the
+      // same record). Order: admin override (pool_config: topic → subject →
+      // default) → subjectCapacity below → defaultCapacity. Once a topic is
+      // full the app serves it from the database only (no AI calls).
+      defaultCapacity: Number(env.BANK_POOL_DEFAULT ?? 600),
+      subjectCapacity: { quant: Number(env.BANK_POOL_QUANT ?? 2000) },
+      // Split of each topic's pool by difficulty.
+      distribution: { easy: 0.3, medium: 0.4, hard: 0.3 },
+    },
+    // languageMode per subject (see src/data/subjectLanguage.js): English
+    // Language keeps English questions in every test (Hindi explanation for
+    // Hindi students); Hindi Language is written in Hindi only. Others: bilingual.
+    languageModes: { english: 'english_only', hindi: 'hindi_only' },
+    // Same-topic questions at least this similar (word overlap, same numbers)
+    // are near-duplicates and are not saved.
+    nearDuplicateThreshold: Number(env.BANK_NEAR_DUPLICATE ?? 0.85),
+    // Extra translation attempts for questions whose translation failed checks.
+    translationRetries: Number(env.BANK_TRANSLATION_RETRIES ?? 2),
+    // Serving fallback: a set short of questions in the student's language
+    // translates pending ones on the spot, at most this many / this long.
+    onDemand: {
+      maxQuestions: Number(env.BANK_ON_DEMAND_MAX ?? 15),
+      maxMs: Number(env.BANK_ON_DEMAND_MS ?? 20000),
+    },
+    // Background job: translates every "translation pending" question of the
+    // pool (resumable; rate-limited for the AI quota). Live AI only.
+    translationWorker: {
+      enabled: (env.TRANSLATION_WORKER ?? 'on') !== 'off',
+      // Questions per run; one AI request per 10 questions.
+      perRun: Number(env.TRANSLATION_WORKER_BATCH ?? 20),
+      // Pause between runs (rate limit), and after an AI outage / quota error.
+      intervalSeconds: Number(env.TRANSLATION_WORKER_INTERVAL_SECONDS ?? 60),
+      backoffSeconds: Number(env.TRANSLATION_WORKER_BACKOFF_SECONDS ?? 900),
+    },
+  },
   practice: {
     // Countdown given to the student per question.
     secondsPerQuestion: Number(env.SECONDS_PER_QUESTION ?? 60),

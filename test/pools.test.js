@@ -107,13 +107,16 @@ after(async () => {
   await db?.client.close();
 });
 
-test('default Maths capacity: 2,000 per topic split 600 / 800 / 600', async () => {
+test('default capacity: Maths 2,000 per topic split 600 / 800 / 600; other subjects 600', async () => {
   const c = await pools.configFor({ topicId: TOPIC, subjectId: 'quant' });
   assert.equal(c.capacity, 2000);
   assert.deepEqual(splitCount(2000, c.distribution), [['easy', 600], ['medium', 800], ['hard', 600]]);
   assert.deepEqual(['easy', 'medium', 'hard'].map((d) => BankPools.targetFor(c, d)), [600, 800, 600]);
-  // Non-maths subjects: no target unless an admin sets one.
-  assert.equal((await pools.configFor({ topicId: 'x', subjectId: 'english' })).capacity, null);
+  // Other subjects: the configured default (600), overridable per subject / topic.
+  assert.equal((await pools.configFor({ topicId: 'x', subjectId: 'english' })).capacity, 600);
+  await pools.setConfig('topic:x', { capacity: 900 }, 'admin');
+  assert.equal((await pools.configFor({ topicId: 'x', subjectId: 'english' })).capacity, 900);
+  await db.poolConfig.deleteOne({ _id: 'topic:x' });
   assert.equal(splitCount(10, c.distribution).map(([, n]) => n).reduce((a, b) => a + b), 10);
 });
 

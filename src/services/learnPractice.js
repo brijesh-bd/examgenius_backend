@@ -1,8 +1,7 @@
-import crypto from 'node:crypto';
 import { z } from 'zod';
 
 import { findExam, getSyllabus } from './examService.js';
-import { ELIGIBLE, scopeFilter } from './questionBank.js';
+import { ELIGIBLE, fromBankDoc, hasLang, scopeFilter } from './questionBank.js';
 import { LeafSelection, singleLeaf } from './leafSelection.js';
 import { examStages } from './bankPools.js';
 
@@ -36,15 +35,58 @@ export class QuestionHistory {
     await this.col.updateOne(
       { _id: QuestionHistory.id(userId, q.bankId) },
       {
-        $setOnInsert: { userId, bankId: q.bankId, firstAt: at, bookmarked: false },
+        $setOnInsert: { userId, bankId: q.bankId, bookmarked: false },
         $set: {
           examId, lastAt: at, lastStatus: correct ? 'correct' : 'incorrect',
           topicId: q.topicId ?? null, subjectId: q.subjectId ?? null, difficulty: q.difficulty ?? null,
         },
+        // $min: set on the first attempt, also when the row already exists
+        // because the question was served (markServed) before it was answered.
+        $min: { firstAt: at },
         $inc: { attempts: 1, correctCount: correct ? 1 : 0, wrongCount: correct ? 0 : 1 },
       },
       { upsert: true },
     );
+  }
+
+  /**
+   * Practice sets: every question served counts as SEEN at once (not only
+   * when answered). Served-only rows have attempts 0, so statistics, weak
+   * topics and "attempted" lists (attempts > 0) are unchanged.
+   */
+  async markServed(userId, examId, questions, at = new Date()) {
+    const ops = questions.filter((q) => q.bankId).map((q) => ({
+      updateOne: {
+        filter: { _id: QuestionHistory.id(userId, q.bankId) },
+        update: {
+          $setOnInsert: { userId, bankId: q.bankId, attempts: 0, correctCount: 0, wrongCount: 0, lastStatus: null, bookmarked: false },
+          $set: { examId, lastSeenAt: at, topicId: q.topicId ?? null, subjectId: q.subjectId ?? null, difficulty: q.difficulty ?? null },
+          $min: { firstSeenAt: at },
+          $inc: { timesServed: 1 },
+        },
+        upsert: true,
+      },
+    }));
+    if (ops.length) await this.col.bulkWrite(ops, { ordered: false });
+  }
+
+  /** Bank ids this student has seen (served or answered) in these topics. */
+  async seenIn(userId, topicIds) {
+    return this.ids(userId, { topicId: { $in: topicIds } });
+  }
+
+  /**
+   * "Practice again" order for seen questions of these topics: wrong answers
+   * first, then everything else, each by the time it was last seen (oldest first).
+   */
+  async repeatOrder(userId, topicIds) {
+    const rows = await this.col
+      .find({ userId, topicId: { $in: topicIds } }, { projection: { bankId: 1, lastStatus: 1, lastAt: 1, lastSeenAt: 1 } })
+      .toArray();
+    const when = (r) => Math.max(new Date(r.lastAt ?? 0).getTime(), new Date(r.lastSeenAt ?? 0).getTime());
+    return rows
+      .sort((a, b) => (a.lastStatus === 'incorrect' ? 0 : 1) - (b.lastStatus === 'incorrect' ? 0 : 1) || when(a) - when(b))
+      .map((r) => r.bankId);
   }
 
   /** Answered questions of a submitted test (unanswered ones are not "attempted"). */
@@ -231,12 +273,12 @@ export function registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol
       const filter = body.mode === 'wrong' ? { examId: exam.id, lastStatus: 'incorrect' } : { examId: exam.id, bookmarked: true };
       const ids = await history.ids(userId, filter);
       if (ids.length === 0) throw httpError(409, body.mode === 'wrong' ? 'No wrong answers to revise yet.' : 'No bookmarked questions yet.', 'LEARN_EMPTY');
-      const match = { _id: { $in: ids }, language: body.language, ...ELIGIBLE, ...scopeFilter({ examId: exam.id, stage }) };
+      const match = { _id: { $in: ids }, $and: [hasLang(body.language)], ...ELIGIBLE, ...scopeFilter({ examId: exam.id, stage }) };
       if (body.difficulty !== 'mixed') match.difficulty = body.difficulty;
       if (body.topicIds.length) match.topicId = { $in: body.topicIds };
       const docs = await bankCol.aggregate([{ $match: match }, { $sample: { size: body.count } }]).toArray();
       if (docs.length === 0) throw httpError(409, 'None of those questions match this language / level.', 'LEARN_EMPTY');
-      picked = docs.map(fromDoc);
+      picked = docs.map((d) => fromDoc(d, body.language));
       repeats = picked.length;
     } else {
       let topicIds;
@@ -368,23 +410,8 @@ export function registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol
   });
 }
 
-function fromDoc(d) {
-  return {
-    id: crypto.randomUUID(),
-    bankId: d._id,
-    topicId: d.topicId,
-    subjectId: d.subjectId ?? null,
-    nodeId: d.nodeId ?? null,
-    difficulty: d.difficulty,
-    question: d.question,
-    options: d.options,
-    correctIndex: d.correctIndex,
-    explanation: d.explanation,
-    formula: d.formula ?? null,
-    steps: d.steps ?? [],
-    concept: d.concept ?? null,
-    tip: d.tip ?? null,
-    wrongReasons: d.wrongReasons ?? null,
-    ...(d.visual ? { visual: d.visual } : {}),
-  };
+/** Session question in [language] (shared reader: new and legacy records). */
+function fromDoc(d, language) {
+  const { validation: _v, visual, ...q } = fromBankDoc(d, language);
+  return { ...q, formula: q.formula ?? null, steps: q.steps ?? [], concept: q.concept ?? null, tip: q.tip ?? null, wrongReasons: q.wrongReasons ?? null, ...(visual ? { visual } : {}) };
 }

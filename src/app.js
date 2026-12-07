@@ -14,6 +14,7 @@ import { findExam, findLearningItem, getSyllabus, learningItems, listCategories,
 import { toPublicUser } from './services/userStore.js';
 import { toPublicSet } from './services/libraryStore.js';
 import { toPublicResult, toPublicSaved, toPublicSession } from './services/practiceStore.js';
+import { languageViolations } from './services/questionBank.js';
 import { AiServiceError, GenerationError } from './services/questionGenerator.js';
 import { NOTE_COVERAGES, NOTE_LEVELS, NOTE_SECTIONS, NOTE_VARIANTS, validateNoteContent } from './services/notesGenerator.js';
 import { toPublicNote } from './services/notesStore.js';
@@ -122,6 +123,9 @@ export function createApp({
   adminDb = null,
   // Mock Paper Bank (services/paperBank.js); needs adminDb for its admin API.
   paperBank = null,
+  // Hindi topic names (services/topicNames.js) and translation job progress (admin).
+  topicNames = null,
+  translationStatus = null,
   logRequests = false,
 }) {
   const app = express();
@@ -444,6 +448,8 @@ export function createApp({
       count: z.number().int().min(1).max(config.ai.maxQuestionsPerRequest).default(10),
       level: z.literal('exam').optional(),
       language: z.enum(['en', 'hi']).optional(),
+      // Question language (same as `language`; `lang` wins when both are sent).
+      lang: z.enum(['en', 'hi']).optional(),
       source: z.enum(['bank', 'ai']).optional(),
       fresh: z.boolean().optional(),
       // Unique per generate tap: a retried request returns the set already saved.
@@ -583,8 +589,10 @@ export function createApp({
         difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('medium'),
         stage: z.string().max(40).optional(),
         language: z.enum(['en', 'hi']).default('en'),
+        lang: z.enum(['en', 'hi']).optional(),
       })
       .parse(req.query);
+    if (q.lang) q.language = q.lang;
     const exam = findExam(q.examId);
     if (!exam) throw httpError(404, 'Unknown exam');
     const topicIds = (q.topicIds ?? '').split(',').filter(Boolean);
@@ -599,7 +607,7 @@ export function createApp({
       includeUntagged: Boolean(scope),
       difficulty: scope ? scope.difficulty : q.difficulty,
       language: q.language,
-      seenIds: await bank.seenBy(req.user._id),
+      seenIds: await seenFor(req.user._id, topics.map((t) => t.id)),
       examId: exam.id,
       stage: q.stage ?? null,
     });
@@ -620,6 +628,12 @@ export function createApp({
   // tap) waits for the first one and gets the same set, without reserving.
   const inflightSets = new Map();
 
+  // Seen questions: everything served to / answered by the student in these
+  // topics (question history), plus the bank ids of their recent tests.
+  const seenFor = async (userId, topicIds) => [
+    ...new Set([...(await bank.seenBy(userId)), ...(questionHistory ? await questionHistory.seenIn(userId, topicIds) : [])]),
+  ];
+
   api.post('/questions/generate', requireAuth, generateLimiter, async (req, res) => {
     const body = GenerateBody.parse(req.body);
     let source = sourceOf(body);
@@ -629,7 +643,10 @@ export function createApp({
     const stage = body.stage ?? null;
     if (stage && !examStages(exam.id).some((s) => s.id === stage)) throw httpError(400, 'Unknown stage for this exam', 'BAD_STAGE');
     const scoped = body.selectedNodeIds.length > 0 && body.mode !== 'quick';
-    const scope = scoped ? conceptTopics(exam, body.selectedNodeIds, body.language ?? 'en', body.subjectId ?? null) : null;
+    // Question language the student reads in. New questions are always written
+    // in English and translated (services/bilingualGeneration.js).
+    const language = body.lang ?? body.language ?? 'en';
+    const scope = scoped ? conceptTopics(exam, body.selectedNodeIds, language, body.subjectId ?? null) : null;
     // Concept practice: level comes from the exam's syllabus (no student selector).
     const difficulty = scope ? scope.difficulty : body.difficulty;
     const topics = scope ? scope.topics : practiceTopics(exam, body, source);
@@ -664,11 +681,14 @@ export function createApp({
     const earlier = await replay();
     if (earlier) return res.status(201).json(toPublicSession(earlier));
 
-    const language = body.language ?? 'en';
-
     const bankScope = { examId: exam.id, stage };
     const subjectOf = (topicId) => topicIndex(exam.id).get(topicId)?.subject.id ?? null;
-    let seenIds = source === 'bank' ? await bank.seenBy(req.user._id) : [];
+    let seenIds = source === 'bank' ? await seenFor(req.user._id, topicIds) : [];
+    // Practice again: wrong answers first, then the questions seen longest ago.
+    const repeatOrder = questionHistory ? await questionHistory.repeatOrder(req.user._id, topicIds) : null;
+    let repeats = 0;
+    // One on-demand translation budget for the whole request (15 questions / 20 s).
+    const budget = bank.budget ? bank.budget() : undefined;
 
     // Capacity: generate only what the pools still need; the rest comes from
     // stored questions (no AI call, no AI quota) when the bank holds enough.
@@ -686,21 +706,22 @@ export function createApp({
         if (room >= body.count) break;
       }
       if (room < body.count) {
-        seenIds = await bank.seenBy(req.user._id);
-        const avail = await bank.availability({ topicIds, nodeIds: conceptIds, inheritedNodeIds, includeUntagged: Boolean(scope), difficulty, language, seenIds, ...bankScope });
-        if (avail.total >= body.count - room) {
-          aiTarget = room;
-          bankPart = body.count - room;
-          poolFull = true;
-          if (aiTarget === 0) source = 'bank';
-        }
+        // Pool (nearly) full: AI writes only what still fits; the rest is served
+        // from stored questions. A full pool never calls the AI.
+        seenIds = await seenFor(req.user._id, topicIds);
+        aiTarget = room;
+        bankPart = body.count - room;
+        poolFull = true;
+        if (aiTarget === 0) source = 'bank';
       }
     }
 
-    // Bank: make sure the full set exists BEFORE using a daily set.
+    // Bank: make sure the full set exists BEFORE using a daily set. Questions
+    // still waiting for this language count up to the on-demand budget.
     if (source === 'bank') {
       const avail = await bank.availability({ topicIds, nodeIds: conceptIds, inheritedNodeIds, includeUntagged: Boolean(scope), difficulty: difficulty, language, seenIds, ...bankScope });
-      if (avail.total < body.count) throw bankInsufficient(avail.total, body.count, await aiAlternative(req.user));
+      const usable = avail.total + Math.min(avail.translatable ?? 0, budget?.left ?? 0);
+      if (usable < body.count) throw bankInsufficient(avail.total, body.count, await aiAlternative(req.user));
     }
 
     // Plan check + atomic reservation (daily sets, AI sets, questions, set size).
@@ -713,7 +734,8 @@ export function createApp({
     let model = null;
     try {
       if (source === 'bank') {
-        questions = await bank.pickSet({ topicIds, nodeIds: conceptIds, inheritedNodeIds, includeUntagged: Boolean(scope), difficulty: difficulty, language, count: body.count, seenIds, ...bankScope });
+        questions = await bank.pickSet({ topicIds, nodeIds: conceptIds, inheritedNodeIds, includeUntagged: Boolean(scope), difficulty: difficulty, language, count: body.count, seenIds, repeatOrder, budget, ...bankScope });
+        repeats = questions.repeats ?? 0;
         // Never a silently smaller set (e.g. the bank changed in between).
         if (questions.length < body.count) {
           throw bankInsufficient(questions.length, body.count, await aiAlternative(req.user));
@@ -756,14 +778,18 @@ export function createApp({
             examsOf: examsForTopic,
             // Subject tag for the shared bank (mock tests pick by subject).
             subjectOf,
+            // Returned in the student's language; a question whose translation
+            // failed is stored (English, Hindi pending) but not served in Hindi.
+            serveIn: language,
           });
         aiCount = anyPreview ? 0 : questions.length;
         // Pool full: top up from stored questions (exam/stage-scoped, unseen first).
         if (bankPart > 0 && questions.length > 0) {
           const more = await bank.pickSet({
             topicIds, nodeIds: conceptIds, inheritedNodeIds, includeUntagged: Boolean(scope), difficulty, language, count: bankPart,
-            seenIds: [...seenIds, ...questions.map((q) => q.bankId)], ...bankScope,
+            seenIds: [...seenIds, ...questions.map((q) => q.bankId)], repeatOrder: repeatOrder?.filter((id) => !questions.some((q) => q.bankId === id)), budget, ...bankScope,
           });
+          repeats = more.repeats ?? 0;
           bankCount = more.length;
           questions = [...questions, ...more.filter((q) => !questions.some((x) => x.bankId === q.bankId))];
         }
@@ -771,6 +797,13 @@ export function createApp({
     } catch (err) {
       await subscription.release(reservation);
       throw err;
+    }
+    // Language rule: a test is entirely in the student's language (language
+    // subjects excepted). Anything else is dropped here — never served.
+    const wrongLang = languageViolations(questions.filter((q) => q.lang), language);
+    if (wrongLang.length) {
+      console.warn(`[language] dropped ${wrongLang.length} question(s) not in ${language}`);
+      questions = questions.filter((q) => !wrongLang.includes(q));
     }
     // AI quota counts only questions the AI actually wrote (stored top-ups are free).
     const unusedQuestions = source === 'ai' && !isPreview ? body.count - aiCount : body.count - questions.length;
@@ -799,6 +832,11 @@ export function createApp({
       requestedCount: body.count,
       isPreview,
       questionSource: source,
+      lang: language,
+      topicIds: usedTopics.map((t) => t.id),
+      subjectIds: [...new Map(usedTopics.map((t) => [t.subjectName, t.subjectId])).values()],
+      // Every stored question here was seen before: repeating, mistakes first.
+      practiceAgain: repeats > 0 ? { repeats, unseen: questions.length - repeats } : null,
       questions: questions.map((q) => ({
         ...q,
         ...(scope && q.nodeId ? { subjectId: scope.tree.subjectId, syllabusPath: scope.tree.pathOf(q.nodeId).map((n) => n.nodeId) } : {}),
@@ -848,6 +886,9 @@ export function createApp({
       });
     }
 
+    // Served = seen (no repeats until the student has seen the whole pool).
+    if (questionHistory && !isPreview) await questionHistory.markServed(req.user._id, exam.id, session.questions);
+
     await users.incrementStats(req.user._id, {
       generations: 1,
       questionsGenerated: aiCount,
@@ -891,10 +932,23 @@ export function createApp({
     res.json(toPublicResult(result));
   });
 
+  const LangQuery = z.object({ lang: z.enum(['en', 'hi']).optional() });
+
+  // The same test in another language: same question ids and order, so the
+  // app keeps answers, marks and time. Questions that exist in one language
+  // only (language subjects, translation pending) stay in that language.
+  api.get('/practice/sessions/:sessionId', requireAuth, async (req, res) => {
+    const { lang } = LangQuery.parse(req.query);
+    const session = await practice.findSession(req.user._id, req.params.sessionId);
+    if (!session) throw httpError(404, 'Test not found');
+    res.json(toPublicSession(session, lang));
+  });
+
   api.get('/practice/results/:resultId', requireAuth, async (req, res) => {
+    const { lang } = LangQuery.parse(req.query);
     const result = await practice.findResult(req.user._id, req.params.resultId);
     if (!result) throw httpError(404, 'Result not found');
-    res.json(toPublicResult(result));
+    res.json(toPublicResult(result, lang));
   });
 
   const RetryBody = z.object({
@@ -1517,6 +1571,34 @@ export function createApp({
     if (!isAdmin(req.user)) throw httpError(403, 'Admins only', 'ADMIN_ONLY');
     if (!pools) throw httpError(503, 'Question pools are not configured');
   };
+  // Translation of the pool (background job + on demand): progress for admins.
+  api.get('/admin/translation/status', requireAuth, async (req, res) => {
+    adminOnly(req);
+    if (!translationStatus) throw httpError(404, 'Translation status is not available');
+    res.json(await translationStatus());
+  });
+
+  // Hindi topic names: AI drafts ("needs_review") that admins check / edit.
+  api.get('/admin/topic-names', requireAuth, async (req, res) => {
+    adminOnly(req);
+    if (!topicNames) throw httpError(404, 'Topic names are not available');
+    const q = z.object({
+      status: z.enum(['needs_review', 'approved']).optional(),
+      subjectId: z.string().max(60).optional(),
+      page: z.coerce.number().int().min(1).max(1000).default(1),
+      pageSize: z.coerce.number().int().min(1).max(200).default(50),
+    }).parse(req.query);
+    res.json(await topicNames.list(q));
+  });
+  api.put('/admin/topic-names/:topicId', requireAuth, async (req, res) => {
+    adminOnly(req);
+    if (!topicNames) throw httpError(404, 'Topic names are not available');
+    const { hi } = z.object({ hi: z.string().trim().min(1).max(200).regex(/[ऀ-ॿ]/, 'Hindi (Devanagari) name required') }).parse(req.body);
+    const r = await topicNames.set(req.params.topicId, hi, req.user._id);
+    if (!r) throw httpError(404, 'Unknown topic name');
+    res.json({ topicId: r._id, en: r.en, hi: r.hi, status: r.status });
+  });
+
   api.get('/admin/bank/pools', requireAuth, async (req, res) => {
     adminOnly(req);
     res.json({ items: await pools.listConfig() });

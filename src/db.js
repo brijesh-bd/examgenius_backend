@@ -93,12 +93,17 @@ export async function connectDb({ uri, db: dbName }) {
     collections.results.createIndex({ userId: 1, completedAt: -1 }),
     collections.saved.createIndex({ userId: 1, resultId: 1 }, { unique: true }),
     collections.saved.createIndex({ userId: 1, savedAt: -1 }),
-    collections.questionBank.createIndex({ topicId: 1, difficulty: 1, language: 1 }),
+    // Bilingual records: one record per question for both languages, so no
+    // index carries `language` (a language is "present" = <lang>.question set).
+    collections.questionBank.createIndex({ topicId: 1, difficulty: 1, status: 1 }),
     collections.questionBank.createIndex({ fingerprint: 1 }, { unique: true }),
     // Mock tests: approved pool per topic/language/level; moderation queue; near-duplicates.
-    collections.questionBank.createIndex({ status: 1, language: 1, topicId: 1, difficulty: 1 }),
+    collections.questionBank.createIndex({ status: 1, topicId: 1, difficulty: 1 }),
     collections.questionBank.createIndex({ status: 1, reportCount: -1, createdAt: -1 }),
-    collections.questionBank.createIndex({ language: 1, textKey: 1 }),
+    collections.questionBank.createIndex({ textKey: 1 }),
+    // Exam → subject → topic lookups, and the translation backlog.
+    collections.questionBank.createIndex({ examIds: 1, subjectId: 1, topicId: 1 }),
+    collections.questionBank.createIndex({ 'translation.status': 1, createdAt: 1 }),
     collections.userQuestionHistory.createIndex({ userId: 1, examId: 1, lastStatus: 1 }),
     collections.adminAudit.createIndex({ at: -1 }),
     collections.adminAudit.createIndex({ targetId: 1, at: -1 }),
@@ -113,9 +118,11 @@ export async function connectDb({ uri, db: dbName }) {
     collections.userQuestionHistory.createIndex({ userId: 1, examId: 1, bookmarked: 1 }),
     collections.userQuestionHistory.createIndex({ userId: 1, examId: 1, topicId: 1 }),
     collections.userQuestionHistory.createIndex({ userId: 1, bankId: 1 }),
+    // Seen / attempted questions of one student in one topic (unseen-first practice).
+    collections.userQuestionHistory.createIndex({ userId: 1, topicId: 1, lastAt: 1 }),
     // Exam-wise pools (strict examIds filter) and capacity counts.
-    collections.questionBank.createIndex({ examIds: 1, status: 1, language: 1, topicId: 1, difficulty: 1, stage: 1 }),
-    collections.questionBank.createIndex({ status: 1, duplicateOf: 1, topicId: 1, language: 1, difficulty: 1 }),
+    collections.questionBank.createIndex({ examIds: 1, status: 1, topicId: 1, difficulty: 1, stage: 1 }),
+    collections.questionBank.createIndex({ status: 1, duplicateOf: 1, topicId: 1, difficulty: 1 }),
     collections.questionReports.createIndex({ bankId: 1, userId: 1 }, { unique: true }),
     collections.revisionContent.createIndex({ key: 1, version: -1 }, { unique: true }),
     collections.currentAffairs.createIndex({ status: 1, monthKey: -1, week: 1, category: 1, publishedOn: -1 }),
@@ -136,7 +143,7 @@ export async function connectDb({ uri, db: dbName }) {
     collections.practiceSets.createIndex({ userId: 1, category: 1, kind: 1, examId: 1, createdAt: -1 }),
     collections.sessions.createIndex({ userId: 1, examId: 1, createdAt: -1 }, { partialFilterExpression: { mock: { $type: 'object' } } }),
     collections.questionBank.createIndex(
-      { nodeId: 1, difficulty: 1, language: 1 },
+      { nodeId: 1, difficulty: 1 },
       { partialFilterExpression: { nodeId: { $type: 'string' } } },
     ),
     // Library. requestKey: a retried generate request never creates a 2nd set.
