@@ -35,6 +35,13 @@ export const config = {
   // Set JWT_SECRET in .env to keep students logged in across restarts.
   jwtSecret: env.JWT_SECRET || crypto.randomBytes(32).toString('hex'),
   jwtExpiresIn: env.JWT_EXPIRES_IN ?? '30d',
+  web: {
+    // Browser origins allowed to call the API (comma separated, exact match, no "*").
+    // Dev default: the Angular dev server. Production: set CORS_ORIGINS explicitly.
+    corsOrigins: list(env.CORS_ORIGINS, isProduction ? '' : 'http://localhost:4200,http://127.0.0.1:4200'),
+    // Reverse proxies in front of Node (Nginx = 1). 0 = none.
+    trustProxyHops: Number(env.TRUST_PROXY_HOPS ?? 0),
+  },
   mongo: {
     uri: env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017',
     db: env.MONGODB_DB ?? 'examgenius',
