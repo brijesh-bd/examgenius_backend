@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { aiErrorInfo } from './services/aiErrors.js';
 import { requestIdMiddleware } from './services/aiLog.js';
 import express from 'express';
-import cors from 'cors';
+import { applyTrustProxy, corsMiddleware } from './services/webAccess.js';
 import helmet from 'helmet';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -125,10 +125,12 @@ export function createApp({
   logRequests = false,
 }) {
   const app = express();
+  // Web app: proxy hop count (TRUST_PROXY_HOPS) and CORS allowlist (CORS_ORIGINS).
+  applyTrustProxy(app, config.web?.trustProxyHops);
   // Request id for structured AI logs (X-Request-Id in every response).
   app.use(requestIdMiddleware);
   app.use(helmet());
-  app.use(cors());
+  app.use(corsMiddleware(config.web?.corsOrigins));
   app.use(express.json({ limit: '200kb' }));
 
   // One line per request: "POST /api/v1/auth/login 200 85ms" (server only, not tests).
