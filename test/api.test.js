@@ -551,6 +551,7 @@ const goodQ = {
   explanation: 'Because.',
   formula: 'W = R × T',
   steps: ['One.', 'Two.'],
+  finalAnswer: '8',
   concept: 'Rates add.',
   tip: 'Use LCM.',
   wrongReasons: ['a', 'b', '', 'd'],

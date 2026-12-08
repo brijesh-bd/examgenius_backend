@@ -3,9 +3,10 @@ import crypto from 'node:crypto';
 import { sampleQuestionBank } from '../data/sampleQuestions.js';
 // Circular import with geminiClient.js is safe: both only use each other's
 // exports inside functions, never at module load.
-import { quotaInfo } from './geminiClient.js';
+import { isLiteModel, isPerModelQuota, noteModelQuota, orderByQuota, quotaInfo } from './geminiClient.js';
+import { closeEnough, computeExpected } from './answerCheck.js';
 import { classifyFinish, classifyHttp } from './aiErrors.js';
-import { errorFields, logAi } from './aiLog.js';
+import { errorFields, logAi, logGeminiHttpError, quotaBackoffMs } from './aiLog.js';
 import { normalizeVisual, visualHash, visualIssues } from './questionVisual.js';
 
 /**
@@ -81,6 +82,7 @@ Rules for every question:
 - Work out the answer yourself before writing the options, and double-check every calculation. A wrong answer key is the worst possible error.
 - explanation: why the correct answer is right, in simple language a student can follow (1–4 sentences).
 - For mathematics / reasoning: give "formula" (the key formula, or "" if none) and "steps" (the step-by-step working, 2–6 short steps, include a shortcut method as the last step when one exists). For factual subjects (history, general awareness, polity, science) leave "formula" as "" and "steps" empty; keep the explanation short and factual.
+- finalAnswer: for mathematics / quantitative aptitude / reasoning with a calculated answer, ONLY the final result of your working, as a plain number (e.g. "8.25", "1250", "3/4"), no units or words; it must equal the correct option's value AND be the last number of the explanation and of the steps. Solve first, then write the options from that result. For factual questions use "".
 - concept: one sentence naming the underlying concept.
 - tip: one practical learning or exam tip.
 - wrongReasons: exactly 4 strings, one per option in order; for each WRONG option say briefly why it is wrong (the common mistake behind it); for the correct option use "".
@@ -113,6 +115,7 @@ const RESPONSE_SCHEMA = {
           explanation: { type: 'STRING' },
           formula: { type: 'STRING' },
           steps: { type: 'ARRAY', items: { type: 'STRING' } },
+          finalAnswer: { type: 'STRING' },
           concept: { type: 'STRING' },
           tip: { type: 'STRING' },
           wrongReasons: { type: 'ARRAY', items: { type: 'STRING' } },
@@ -159,7 +162,7 @@ const RESPONSE_SCHEMA = {
  */
 
 export class GeminiQuestionGenerator {
-  constructor({ geminiApiKey, geminiModels, timeoutMs, questionBatchSize = 10, aiParallelCalls = 6 }, fetchImpl = fetch, log = console) {
+  constructor({ geminiApiKey, geminiModels, timeoutMs, questionBatchSize = 10, aiParallelCalls = 3 }, fetchImpl = fetch, log = console) {
     this.apiKey = geminiApiKey;
     this.models = geminiModels;
     this.timeoutMs = timeoutMs;
@@ -265,7 +268,10 @@ Write ${count} exam-level questions for ${exam.name}.`;
     const prompt = this.buildPrompt({ ...request, count: request.ask ?? request.count });
     const maxOutputTokens = questionTokenBudget(request.ask ?? request.count);
     let lastError = null;
-    for (const model of this.models) {
+    // A model whose daily quota is used up goes last (it was tried before and failed).
+    const order = orderByQuota(this.models);
+    for (let i = 0, quotaWaits = 0; i < order.length; i++) {
+      const model = order[i];
       try {
         stats.attempts++;
         stats.models.push(model);
@@ -284,12 +290,31 @@ Write ${count} exam-level questions for ${exam.name}.`;
             this.log.warn?.(`Top-up generation failed (${err.message}); keeping ${questions.length} questions`);
           }
         }
-        return { questions: questions.slice(0, keep), isPreview: false, model };
+        // Flash-Lite (fallback) questions are flagged: never added to the shared
+        // pool as approved; regenerated with the primary model later
+        // (scripts/regenerate-needs-review.js).
+        const needsReview = isLiteModel(model);
+        return { questions: questions.slice(0, keep).map((q) => ({ ...q, model, needsReview })), isPreview: false, model };
       } catch (err) {
         lastError = err;
         if (err instanceof AiServiceError && !err.retryable) throw err; // bad key etc.
         if (err.quotaExhausted) {
-          this.log.error?.(`[questions] Gemini quota exhausted — not retried, no model switch: ${JSON.stringify(err.quota)}`);
+          // Per-minute limit: wait a little (2 s, 4 s …) and try the same model again.
+          const wait = quotaBackoffMs(err, quotaWaits);
+          if (wait != null) {
+            this.log.warn?.(`[questions] ${model} rate-limited — retrying in ${wait}ms`);
+            quotaWaits++;
+            await new Promise((r) => setTimeout(r, wait));
+            i--;
+            continue;
+          }
+          noteModelQuota(model, err);
+          // This model's own (e.g. daily) quota is used up: the next model has its own.
+          if (isPerModelQuota(err.quota) && i < order.length - 1) {
+            this.log.warn?.(`[questions] ${model} quota used up — trying ${order[i + 1]}`);
+            continue;
+          }
+          this.log.error?.(`[questions] Gemini quota exhausted on every model: ${JSON.stringify(err.quota)}`);
           throw err;
         }
         this.log.warn?.(`Gemini ${model} failed (${err.message}); trying next model`);
@@ -333,6 +358,7 @@ Write ${count} exam-level questions for ${exam.name}.`;
 
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
+      logGeminiHttpError(this.log, { label: 'questions', model, status: res.status, body });
       // Same classification as every other AI call (HTTP status, never message text).
       // 404 here moves on to the next model (generate() loop), as before.
       const err = classifyHttp(res.status, body, { quota: res.status === 429 ? quotaInfo(body, model) : null, log: this.log });
@@ -370,6 +396,7 @@ Write ${count} exam-level questions for ${exam.name}.`;
         explanation: q.explanation.trim(),
         formula: q.formula?.trim() ? q.formula.trim() : null,
         steps: Array.isArray(q.steps) ? q.steps.map((s) => String(s).trim()).filter(Boolean) : [],
+        finalAnswer: q.finalAnswer?.trim() || null,
         concept: q.concept?.trim() || null,
         tip: q.tip?.trim() || null,
         wrongReasons:
@@ -489,7 +516,7 @@ export function filterQuestions(questions, topics, already = []) {
   return questions.filter((q) => {
     if (!isValidQuestion(q, allowed)) return false;
     if (scope && !scope.get(q.topicId)?.has(q.nodeId)) return false;
-    if (checkAnswerConsistency(q).length) return false;
+    if (checkAnswerConsistency(q, { requireFinal: true }).length) return false;
     // Charts / tables: valid data that the solution actually uses; never a
     // reference to a graph that was not supplied. Dropped, never repaired.
     const { visual, issues } = normalizeVisual(q.visual);
@@ -524,13 +551,21 @@ const same = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.a
  * This cannot prove the mathematics right; it rejects keys that
  * contradict their own working.
  */
-export function checkAnswerConsistency(q) {
+export function checkAnswerConsistency(q, { requireFinal = false } = {}) {
   const problems = [];
   const values = q.options.map((o) => {
     const ns = numbersIn(o);
     return ns.length === 1 ? ns[0] : null;
   });
-  if (values.some((v) => v === null)) return problems; // non-numeric options: structural checks only
+  if (values.some((v) => v === null)) {
+    // Text options: a stated final answer must not be a WRONG option.
+    const norm = (s) => String(s ?? '').trim().toLowerCase().replace(/[.\s]+$/, '');
+    const fa = norm(q.finalAnswer);
+    if (fa && q.options.some((o, i) => i !== q.correctIndex && norm(o) === fa) && norm(q.options[q.correctIndex]) !== fa) {
+      problems.push('final answer is a wrong option');
+    }
+    return problems;
+  }
   if (new Set(values.map((v) => v.toFixed(6))).size !== 4) problems.push('two options have the same value');
   const working = [q.explanation, ...(Array.isArray(q.steps) ? q.steps : [])].join(' ');
   const nums = numbersIn(working);
@@ -541,6 +576,23 @@ export function checkAnswerConsistency(q) {
   if (String(q.explanation).includes('=') && final != null && !same(final, correct) && values.some((v, i) => i !== q.correctIndex && same(v, final))) {
     problems.push('solution ends on a wrong option');
   }
+  // The AI's own final numeric answer (separate field): must be the correct
+  // option's value and the last number of the explanation / last step.
+  // Worked (maths / reasoning) questions must give it.
+  const stated = numbersIn(q.finalAnswer).at(-1);
+  const worked = Array.isArray(q.steps) && q.steps.some((s) => String(s).trim());
+  if (stated == null) {
+    // New AI output must state it; stored (older) questions never had the field.
+    if (worked && requireFinal) problems.push('final answer missing');
+  } else {
+    if (!same(stated, correct)) problems.push('final answer does not match the correct option');
+    const lastOf = (text) => numbersIn(text).at(-1);
+    const endings = [lastOf(q.explanation), worked ? lastOf(q.steps.filter((s) => String(s).trim()).at(-1)) : null].filter((v) => v != null);
+    if (endings.length && !endings.some((v) => same(v, stated))) problems.push('explanation does not end on the final answer');
+  }
+  // Our own calculation, where the question is a simple fully stated sum.
+  const expected = computeExpected(q.question);
+  if (expected != null && !closeEnough(expected, correct)) problems.push('server calculation disagrees with the answer key');
   return problems;
 }
 

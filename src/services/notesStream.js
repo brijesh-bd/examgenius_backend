@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { logAi, tokenUsage } from './aiLog.js';
+import { isLiteModel } from './geminiClient.js';
 
 import { NOTE_PARTS, NOTE_SECTIONS } from './notesGenerator.js';
 import { NotesCache } from './notesCache.js';
@@ -108,7 +109,11 @@ export function registerNotesStream(api, deps) {
         // A failed cache write never throws the generated (paid) notes away:
         // the student's own copy is still saved below.
         let cached = false;
-        if (notesCache && variant === 'standard') {
+        // Fallback (Flash-Lite) notes are never kept in the shared cache: the
+        // next student gets notes from the primary model instead.
+        const lite = [r.model].flat().some((m) => m && isLiteModel(String(m)));
+        if (lite) log.warn?.(`[notes-stream] ${cacheKey}: written by ${r.model} — not cached`);
+        if (notesCache && variant === 'standard' && !lite) {
           cached = await notesCache.put(cacheKey, {
             examId: exam.id,
             targetId: target.targetId,

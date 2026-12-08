@@ -161,6 +161,9 @@ export class QuestionBank {
     const docs = questions.map((q, i) => {
       const issues = qualityIssues(q, language);
       if (q.validation?.status !== 'passed') issues.push('not_validated');
+      // Fallback (Flash-Lite) question: kept out of every pool until it is
+      // regenerated with the primary model (scripts/regenerate-needs-review.js).
+      if (q.needsReview) issues.push('lite_model');
       const duplicateOf = twins.get(keys[i]) ?? null;
       if (duplicateOf) issues.push('near_duplicate');
       // Pool full: keep the question, but for admin review (never auto-approved past target).
@@ -177,7 +180,7 @@ export class QuestionBank {
         stage,
         textKey: keys[i],
         subjectId: q.subjectId ?? subjectOf(q.topicId),
-        status: issues.length ? 'pending' : 'approved',
+        status: q.needsReview ? 'needs_review' : issues.length ? 'pending' : 'approved',
         qualityIssues: issues,
         duplicateOf,
         reportCount: 0,
@@ -272,21 +275,25 @@ export class QuestionBank {
   }
 
   /**
-   * Called after a student report: [threshold] distinct reports pull an
-   * approved question back to pending until an admin looks at it.
+   * Called after a student report: the question is hidden AT ONCE (status
+   * 'reported': no practice set or mock test picks it) until an admin
+   * approves it again or rejects it.
    */
-  async noteReport(id, reportCount, threshold = 3) {
-    const set = { reportCount };
-    await this.bank.updateOne({ _id: id }, { $set: set });
-    if (reportCount >= threshold) {
-      await this.bank.updateOne({ _id: id, status: 'approved' }, { $set: { status: 'pending' }, $addToSet: { qualityIssues: 'reported' } });
-    }
+  async noteReport(id, reportCount) {
+    await this.bank.updateOne({ _id: id }, { $set: { reportCount } });
+    await this.bank.updateOne(
+      { _id: id, status: { $nin: ['rejected', 'reported'] } },
+      { $set: { status: 'reported', reportedAt: new Date() }, $addToSet: { qualityIssues: 'reported' } },
+    );
   }
 }
 
 /** Eligible for shared mock tests: approved only (legacy rows need `npm run bank-moderation`). */
 export const ELIGIBLE = { status: 'approved' };
-const NOT_REJECTED = { status: { $ne: 'rejected' } };
+// Practice may still use pending questions; never rejected, reported (hidden
+// until an admin looks) or fallback-model ones waiting to be regenerated.
+export const HIDDEN_STATUSES = ['rejected', 'reported', 'needs_review'];
+const NOT_REJECTED = { status: { $nin: HIDDEN_STATUSES } };
 
 /**
  * Exam-wise isolation: only questions mapped to this exam (`examIds`). A stage
@@ -347,7 +354,7 @@ function bankDoc(q, { examId, language, model, now }) {
       source: 'ai',
       examId,
       language,
-      model: model ?? null,
+      model: q.model ?? model ?? null,
       topicId: q.topicId,
       nodeId: q.nodeId ?? null,
       validation: q.validation ?? null,
@@ -358,6 +365,7 @@ function bankDoc(q, { examId, language, model, now }) {
       explanation: q.explanation,
       formula: q.formula ?? null,
       steps: q.steps ?? [],
+      finalAnswer: q.finalAnswer ?? null,
       concept: q.concept ?? null,
       tip: q.tip ?? null,
       wrongReasons: q.wrongReasons ?? null,

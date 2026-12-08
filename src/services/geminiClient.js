@@ -1,6 +1,6 @@
 import { AiServiceError, GenerationError } from './questionGenerator.js';
 import { classifyFinish, classifyHttp } from './aiErrors.js';
-import { errorFields, logAi, tokenUsage } from './aiLog.js';
+import { errorFields, logAi, logGeminiHttpError, quotaBackoffMs, tokenUsage } from './aiLog.js';
 
 /**
  * Gemini JSON calls shared by the AI Study Notes generators.
@@ -110,6 +110,7 @@ export class GeminiJsonClient {
     const failed = [];
     const tried = new Set();
     for (const model of orderByQuota(models)) {
+      let quotaWaits = 0;
       for (let attempt = 1; attempt <= 2; attempt++) {
         try {
           stats.attempts++;
@@ -135,6 +136,16 @@ export class GeminiJsonClient {
           // Cut off (MAX_TOKENS) or blocked: another paid call would end the same way.
           if (err.code === 'AI_TRUNCATED' || err.code === 'AI_DECLINED') throw err;
           if (err.quotaExhausted) {
+            // A per-minute limit: wait a little and try this model again.
+            // (Waits do not use up the model's normal retry.)
+            const wait = quotaBackoffMs(err, quotaWaits);
+            if (wait != null) {
+              this.log.warn?.(`[${label}] ${model} rate-limited — retrying in ${wait}ms`);
+              quotaWaits++;
+              await this.sleep(wait);
+              attempt--;
+              continue;
+            }
             noteModelQuota(model, err);
             // A per-MODEL limit (e.g. free-tier requests per day per model):
             // the next model has its own allowance, so try it (no retry of
@@ -209,6 +220,7 @@ export class GeminiJsonClient {
 
 /** A failed Gemini HTTP response → a tagged error (same policy for normal and streamed calls). */
 function httpFailure(status, body, model, log) {
+  logGeminiHttpError(log, { model, status, body });
   return classifyHttp(status, body, { quota: status === 429 ? quotaInfo(body, model) : null, log });
 }
 
@@ -259,6 +271,7 @@ async function streamJsonInner(client, { models, label, systemPrompt, prompt, sc
   const limits = client.stream ?? { firstOutputMs: client.timeoutMs, idleMs: client.timeoutMs, deadlineMs: DEFAULT_STREAM_DEADLINE_MS };
   const deadlineAt = Date.now() + limits.deadlineMs;
   for (const model of order) {
+   let quotaWaits = 0;
    for (let attempt = 0; ; attempt++) {
     const started = Date.now();
     let text = '';
@@ -401,6 +414,14 @@ async function streamJsonInner(client, { models, label, systemPrompt, prompt, sc
       // Output already reached the student, or a content/validation problem: stop.
       if (text.length > 0 || err instanceof GenerationError && !err.empty) throw err;
       if (err.permanent || err.deadline) throw err;
+      // A per-minute 429 before any output: wait (exponential backoff) and retry this model.
+      const quotaWait = quotaBackoffMs(err, quotaWaits);
+      if (quotaWait != null && Date.now() + quotaWait < deadlineAt) {
+        client.log.warn?.(`[${label}] ${model} rate-limited — retrying in ${quotaWait}ms`);
+        quotaWaits++;
+        await client.sleep(quotaWait);
+        continue;
+      }
       noteModelQuota(model, err);
       if (err.transient) lastBusy = err;
       if (err.quotaExhausted && !(isPerModelQuota(err.quota) && model !== order.at(-1))) throw lastBusy ?? err;

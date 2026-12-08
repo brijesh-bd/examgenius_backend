@@ -1,5 +1,6 @@
 import { AiServiceError, GenerationError } from './questionGenerator.js';
 import { GeminiJsonClient, isLiteModel, streamJson } from './geminiClient.js';
+import { createLimiter } from './questionGenerator.js';
 import { parsePartialJson } from './partialJson.js';
 import { validateNoteVisuals, VISUAL_RESPONSE_SCHEMA } from './noteVisuals.js';
 import { createBlockExtractor, finishedParagraphs } from './noteBlockStream.js';
@@ -463,11 +464,13 @@ export class UnavailableNotesGenerator {
 }
 
 export class GeminiNotesGenerator {
-  constructor({ geminiApiKey, notesModels, timeoutMs, stream = null, notesParallel = true }, fetchImpl = fetch, log = console) {
+  constructor({ geminiApiKey, notesModels, timeoutMs, stream = null, notesParallel = true, aiParallelCalls = 3 }, fetchImpl = fetch, log = console) {
     // Study notes never use Flash-Lite models (config already filters them).
     this.models = (notesModels ?? []).filter((m) => !isLiteModel(m));
     // Streamed complete notes as parallel parts (NOTE_PARTS); false = one request.
     this.parallel = notesParallel !== false;
+    // Parts in flight at once per generation (the rest wait; shown as 'waiting').
+    this.partsAtOnce = Math.max(1, aiParallelCalls);
     this.log = log;
     // Notes are long; give each model more time than a question set.
     this.client = new GeminiJsonClient({
@@ -535,6 +538,8 @@ export class GeminiNotesGenerator {
     };
     const pick = (obj, fields) => Object.fromEntries(fields.map((f) => [f, obj?.[f] ?? (f === 'overview' ? '' : [])]));
 
+    const limit = createLimiter(this.partsAtOnce);
+    for (const part of NOTE_PARTS) onProgress?.({ part: part.id, state: 'waiting', done: 0, total });
     const runPart = async (part) => {
       for (let attempt = 0; ; attempt++) {
         let emitted = false;
@@ -563,10 +568,11 @@ export class GeminiNotesGenerator {
               }
             : null,
         });
-        onProgress?.({ part: part.id, state: attempt ? 'retrying' : 'writing', done, total });
         const t0 = Date.now();
         try {
-          const r = await streamJson(this.client, {
+          const r = await limit(() => {
+            onProgress?.({ part: part.id, state: attempt ? 'retrying' : 'writing', done, total });
+            return streamJson(this.client, {
             models: this.models,
             label: `notes-${part.id}`,
             systemPrompt,
@@ -590,6 +596,7 @@ export class GeminiNotesGenerator {
               previews.set(part.id, pick(preview, part.fields));
               sendPartial();
             },
+            });
           });
           done++;
           if (part.id !== 'concept') {

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { isLiteModel } from './services/geminiClient.js';
 import { aiErrorInfo } from './services/aiErrors.js';
 import { requestIdMiddleware, stepTimer } from './services/aiLog.js';
 import express from 'express';
@@ -2096,7 +2097,8 @@ export function createApp({
               });
               // Passed every automatic check → published (AI-checked, not
               // human-reviewed). From a draft outline/manifest → review only.
-              const status = unapproved || manifest?.status === 'draft' ? 'ready_for_review' : 'published';
+              // Fallback (Flash-Lite) sections are never published for good: review first.
+              const status = unapproved || manifest?.status === 'draft' || isLiteModel(String(g.model ?? '')) ? 'ready_for_review' : 'published';
               const stored = await sectionCache.put(key, {
                 content: g.content,
                 quality: g.quality,

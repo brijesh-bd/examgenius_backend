@@ -48,7 +48,7 @@ test('splitBatches: near-equal batches of at most the size', () => {
   assert.deepEqual(splitBatches(3, 10), [3]);
 });
 
-test('a 40-question set = 4 requests AT THE SAME TIME, each with its own output budget', async () => {
+test('a 40-question set = 4 batches, at most 3 in flight (AI_PARALLEL_CALLS), each with its own output budget', async () => {
   const fake = fakeGemini({ delayMs: 80 });
   const t0 = Date.now();
   const r = await gen(fake).generate(request(40));
@@ -56,8 +56,8 @@ test('a 40-question set = 4 requests AT THE SAME TIME, each with its own output 
   assert.equal(r.questions.length, 40);
   assert.equal(r.batches, 4);
   assert.equal(fake.calls.length, 4);
-  assert.equal(fake.stats().maxInFlight, 4, 'all batches in flight together');
-  assert.ok(ms < 80 * 2.5, `parallel: ${ms}ms for 4 × 80ms`);
+  assert.equal(fake.stats().maxInFlight, 3, 'capped at 3 requests at once');
+  assert.ok(ms < 80 * 3.8, `parallel: ${ms}ms for 4 × 80ms`);
   // One spare question per batch, so a rejected one rarely needs a second request.
   assert.deepEqual(fake.calls.map((c) => c.ask), [11, 11, 11, 11]);
   assert.deepEqual(fake.calls.map((c) => c.maxOutputTokens), Array(4).fill(questionTokenBudget(11)));

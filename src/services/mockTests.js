@@ -621,7 +621,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
   api.get('/admin/questions', requireAuth, async (req, res) => {
     if (!isAdmin(req.user)) throw httpError(403, 'Admins only', 'ADMIN_ONLY');
     const q = z.object({
-      status: z.enum(['pending', 'approved', 'rejected']).default('pending'),
+      status: z.enum(['pending', 'reported', 'needs_review', 'approved', 'rejected']).default('pending'),
       page: z.coerce.number().int().min(1).max(1000).default(1),
       pageSize: z.coerce.number().int().min(1).max(100).default(20),
     }).parse(req.query);

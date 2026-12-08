@@ -120,7 +120,7 @@ test('retry policy: broken / unreadable / busy → once; quota, bad key, truncat
   assert.deepEqual(sumUsage([{ promptTokenCount: 1, candidatesTokenCount: 2 }, null, { promptTokenCount: 3 }]).promptTokenCount, 4);
 });
 
-test('all parts run AT THE SAME TIME: total ≈ the slowest part, not the sum', async () => {
+test('parts run in parallel (at most 3 at once): faster than one after another', async () => {
   const fake = makeFake({ chunkMs: 15 });
   const progress = [];
   const blocks = [];
@@ -129,9 +129,10 @@ test('all parts run AT THE SAME TIME: total ≈ the slowest part, not the sum', 
   const ms = Date.now() - t0;
   assert.equal(fake.calls.length, 4);
   assert.deepEqual(fake.calls.map((c) => c.part).sort(), ['concept', 'examples', 'facts', 'tricks']);
-  // Started together: every part was "writing" before any part was "done".
+  // AI_PARALLEL_CALLS (3): three parts start together, the fourth waits for a free slot.
   const firstDone = progress.findIndex((p) => p.state === 'done');
-  assert.equal(progress.slice(0, firstDone).filter((p) => p.state === 'writing').length, 4);
+  assert.equal(progress.slice(0, firstDone).filter((p) => p.state === 'writing').length, 3);
+  assert.equal(progress.filter((p) => p.state === 'waiting').length, 4, 'every part starts as waiting');
   assert.equal(progress.filter((p) => p.state === 'done').length, 4);
   assert.equal(progress.at(-1).done, 4);
   // Merged and validated like a single-request note.
@@ -146,7 +147,7 @@ test('all parts run AT THE SAME TIME: total ≈ the slowest part, not the sum', 
   for (const key of ['overview', 'explanation', 'concepts', 'tips', 'examples']) assert.ok(blocks.some((b) => b.key === key), key);
   const slowest = Math.max(...r.parts.map((p) => p.ms));
   const sum = r.parts.reduce((a, p) => a + p.ms, 0);
-  assert.ok(ms < sum * 0.7, `parallel: ${ms}ms total vs ${sum}ms summed (${slowest}ms slowest)`);
+  assert.ok(ms < sum * 0.85, `parallel: ${ms}ms total vs ${sum}ms summed (${slowest}ms slowest)`);
   // Output budgets are per part, not the whole-notes maximum everywhere.
   assert.equal(fake.calls.find((c) => c.part === 'tricks').maxOutputTokens, 12_288);
 });
