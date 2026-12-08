@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { aiErrorInfo } from './services/aiErrors.js';
-import { requestIdMiddleware } from './services/aiLog.js';
+import { requestIdMiddleware, stepTimer } from './services/aiLog.js';
 import express from 'express';
 import { applyTrustProxy, corsMiddleware } from './services/webAccess.js';
 import helmet from 'helmet';
@@ -14,7 +14,7 @@ import { findExam, findLearningItem, getSyllabus, learningItems, listCategories,
 import { toPublicUser } from './services/userStore.js';
 import { toPublicSet } from './services/libraryStore.js';
 import { toPublicResult, toPublicSaved, toPublicSession } from './services/practiceStore.js';
-import { AiServiceError, GenerationError } from './services/questionGenerator.js';
+import { AiServiceError, GenerationError, SampleQuestionGenerator } from './services/questionGenerator.js';
 import { NOTE_COVERAGES, NOTE_LEVELS, NOTE_SECTIONS, NOTE_VARIANTS, validateNoteContent } from './services/notesGenerator.js';
 import { toPublicNote } from './services/notesStore.js';
 import { SectionCache, STUDENT_STATUSES, PREVIEW_STATUSES } from './services/sectionCache.js';
@@ -123,6 +123,9 @@ export function createApp({
   // Mock Paper Bank (services/paperBank.js); needs adminDb for its admin API.
   paperBank = null,
   logRequests = false,
+  // Step timings of practice / mock / revision generation (one JSON line each).
+  // Off under `node --test` unless a logger is passed.
+  timingLog = process.env.NODE_TEST_CONTEXT ? null : console,
 }) {
   const app = express();
   // Web app: proxy hop count (TRUST_PROXY_HOPS) and CORS allowlist (CORS_ORIGINS).
@@ -667,46 +670,60 @@ export function createApp({
     if (earlier) return res.status(201).json(toPublicSession(earlier));
 
     const language = body.language ?? 'en';
+    // Where the time goes (one `practice_generate` log line per set).
+    const timer = stepTimer();
+    const requestedSource = source;
+    const logSet = (fields) => timer.done(timingLog, 'practice_generate', { examId: exam.id, requested: body.count, requestedSource, source, difficulty, language, ...fields });
 
     const bankScope = { examId: exam.id, stage };
+    const bankFilter = { topicIds, nodeIds: conceptIds, inheritedNodeIds, includeUntagged: Boolean(scope), difficulty, language, ...bankScope };
     const subjectOf = (topicId) => topicIndex(exam.id).get(topicId)?.subject.id ?? null;
-    let seenIds = source === 'bank' ? await bank.seenBy(req.user._id) : [];
+    const seenIds = await timer.step('seen', () => bank.seenBy(req.user._id));
 
-    // Capacity: generate only what the pools still need; the rest comes from
-    // stored questions (no AI call, no AI quota) when the bank holds enough.
+    // Stored questions FIRST: questions of this scope the student has not
+    // seen yet are used as they are; the AI writes only the shortfall. A
+    // bank that covers the whole set means no AI call at all.
     let aiTarget = body.count;
     let bankPart = 0;
     let poolFull = false;
-    if (source === 'ai' && pools) {
-      const levels = difficulty === 'mixed' ? ['easy', 'medium', 'hard'] : [difficulty];
-      let room = 0;
-      for (const topicId of topicIds) {
-        for (const level of levels) {
-          room += (await pools.room({ topicId, language, difficulty: level }, subjectOf(topicId))).room;
-          if (room >= body.count) break;
-        }
-        if (room >= body.count) break;
-      }
-      if (room < body.count) {
-        seenIds = await bank.seenBy(req.user._id);
-        const avail = await bank.availability({ topicIds, nodeIds: conceptIds, inheritedNodeIds, includeUntagged: Boolean(scope), difficulty, language, seenIds, ...bankScope });
-        if (avail.total >= body.count - room) {
+    if (source === 'ai') {
+      const avail = await timer.step('bankCount', () => bank.availability({ ...bankFilter, seenIds }));
+      bankPart = Math.min(avail.unseen, body.count);
+      aiTarget = body.count - bankPart;
+      // Capacity: generate only what the pools still need; seen stored
+      // questions fill the rest (no AI call, no AI quota) when enough exist.
+      if (pools && aiTarget > 0) {
+        const levels = difficulty === 'mixed' ? ['easy', 'medium', 'hard'] : [difficulty];
+        const room = await timer.step('poolRoom', async () => {
+          let r = 0;
+          for (const topicId of topicIds) {
+            for (const level of levels) {
+              r += (await pools.room({ topicId, language, difficulty: level }, subjectOf(topicId))).room;
+              if (r >= aiTarget) return r;
+            }
+          }
+          return r;
+        });
+        if (room < aiTarget && avail.total - bankPart >= aiTarget - room) {
+          bankPart += aiTarget - room;
           aiTarget = room;
-          bankPart = body.count - room;
           poolFull = true;
-          if (aiTarget === 0) source = 'bank';
         }
       }
+      if (aiTarget === 0) source = 'bank';
     }
 
     // Bank: make sure the full set exists BEFORE using a daily set.
     if (source === 'bank') {
-      const avail = await bank.availability({ topicIds, nodeIds: conceptIds, inheritedNodeIds, includeUntagged: Boolean(scope), difficulty: difficulty, language, seenIds, ...bankScope });
-      if (avail.total < body.count) throw bankInsufficient(avail.total, body.count, await aiAlternative(req.user));
+      const avail = await timer.step('bankCount', () => bank.availability({ ...bankFilter, seenIds }));
+      if (avail.total < body.count) {
+        logSet({ outcome: 'bank_insufficient', available: avail.total });
+        throw bankInsufficient(avail.total, body.count, await aiAlternative(req.user));
+      }
     }
 
     // Plan check + atomic reservation (daily sets, AI sets, questions, set size).
-    const reservation = await subscription.reserveGeneration(req.user, { count: body.count, source });
+    const reservation = await timer.step('reserve', () => subscription.reserveGeneration(req.user, { count: body.count, source }));
 
     let questions;
     let isPreview = false;
@@ -715,7 +732,7 @@ export function createApp({
     let model = null;
     try {
       if (source === 'bank') {
-        questions = await bank.pickSet({ topicIds, nodeIds: conceptIds, inheritedNodeIds, includeUntagged: Boolean(scope), difficulty: difficulty, language, count: body.count, seenIds, ...bankScope });
+        questions = await timer.step('bankPick', () => bank.pickSet({ ...bankFilter, count: body.count, seenIds }));
         // Never a silently smaller set (e.g. the bank changed in between).
         if (questions.length < body.count) {
           throw bankInsufficient(questions.length, body.count, await aiAlternative(req.user));
@@ -727,28 +744,34 @@ export function createApp({
         const dist = pools
           ? (await pools.configFor({ topicId: topicIds[0], subjectId: subjectOf(topicIds[0]) })).distribution
           : { easy: 0.3, medium: 0.4, hard: 0.3 };
-        const plan = difficulty === 'mixed' ? splitCount(aiTarget, dist) : [[difficulty, aiTarget]];
-        const generatedAll = [];
-        let anyPreview = false;
-        for (const [level, n] of plan) {
-          if (n <= 0) continue;
-          const generated = await questionGenerator.generate({
-            // Paper/tier pattern from the official notice, when known (SSC).
-            exam: (SSC_SCHEMES[exam.id] ?? BANK_SCHEMES[exam.id]) ? { ...exam, scheme: SSC_SCHEMES[exam.id] ?? BANK_SCHEMES[exam.id] } : exam,
-            stage: stageInfo,
-            topics,
-            difficulty: level,
-            count: n,
-            language,
-          });
-          anyPreview ||= generated.isPreview;
-          model = generated.model ?? model;
-          generatedAll.push(...generated.questions);
-        }
+        const plan = (difficulty === 'mixed' ? splitCount(aiTarget, dist) : [[difficulty, aiTarget]]).filter(([, n]) => n > 0);
+        // Every level (each in batches, see questionGenerator) AND the stored
+        // part at the same time: the set takes as long as the slowest batch.
+        const [generatedLevels, stored] = await Promise.all([
+          timer.step('ai', () =>
+            Promise.all(
+              plan.map(([level, n]) =>
+                questionGenerator.generate({
+                  // Paper/tier pattern from the official notice, when known (SSC).
+                  exam: (SSC_SCHEMES[exam.id] ?? BANK_SCHEMES[exam.id]) ? { ...exam, scheme: SSC_SCHEMES[exam.id] ?? BANK_SCHEMES[exam.id] } : exam,
+                  stage: stageInfo,
+                  topics,
+                  difficulty: level,
+                  count: n,
+                  language,
+                }),
+              ),
+            ),
+          ),
+          bankPart > 0 ? timer.step('bankPick', () => bank.pickSet({ ...bankFilter, count: bankPart, seenIds })) : [],
+        ]);
+        const anyPreview = generatedLevels.some((g) => g.isPreview);
+        const generatedAll = generatedLevels.flatMap((g) => g.questions);
+        model = generatedLevels.find((g) => g.model)?.model ?? null;
         isPreview = anyPreview && generatedAll.length > 0;
         questions = anyPreview
           ? generatedAll
-          : await bank.add(generatedAll, {
+          : await timer.step('save', () => bank.add(generatedAll, {
             examId: exam.id,
             language,
             model,
@@ -758,19 +781,17 @@ export function createApp({
             examsOf: examsForTopic,
             // Subject tag for the shared bank (mock tests pick by subject).
             subjectOf,
-          });
+          }));
         aiCount = anyPreview ? 0 : questions.length;
-        // Pool full: top up from stored questions (exam/stage-scoped, unseen first).
-        if (bankPart > 0 && questions.length > 0) {
-          const more = await bank.pickSet({
-            topicIds, nodeIds: conceptIds, inheritedNodeIds, includeUntagged: Boolean(scope), difficulty, language, count: bankPart,
-            seenIds: [...seenIds, ...questions.map((q) => q.bankId)], ...bankScope,
-          });
-          bankCount = more.length;
-          questions = [...questions, ...more.filter((q) => !questions.some((x) => x.bankId === q.bankId))];
+        // Stored questions (unseen first) next to the new ones; never the same question twice.
+        if (stored.length && questions.length > 0) {
+          const fresh = stored.filter((q) => !questions.some((x) => x.bankId && x.bankId === q.bankId));
+          bankCount = fresh.length;
+          questions = [...fresh, ...questions];
         }
       }
     } catch (err) {
+      logSet({ outcome: 'error', code: err.code ?? null, aiTarget, bankPart });
       await subscription.release(reservation);
       throw err;
     }
@@ -854,6 +875,7 @@ export function createApp({
       generations: 1,
       questionsGenerated: aiCount,
     });
+    logSet({ outcome: 'ok', delivered: questions.length, fromBank: bankCount, fromAi: aiCount, aiTarget, poolFull, preview: isPreview });
     res.status(201).json(toPublicSession(session));
   });
 
@@ -1486,12 +1508,34 @@ export function createApp({
     if (questionHistory) {
       registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol: bank.bank, practice, history: questionHistory, toPublicSession, weak: config.practice?.weak });
     }
-    registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports: questionReports, config, subscription, now: mockNow, analyzer: mockAnalyzer, papers: paperBank });
+    /**
+     * Mock tests short of NEW approved questions: the AI writes the missing
+     * ones into the shared bank (normal quality path: only validated
+     * questions are approved). Each difficulty at once, each in parallel
+     * batches. Preview / sample generators never feed mock tests.
+     */
+    const mockTopUp = async ({ exam, topics, difficulty, language, count }) => {
+      const scheme = SSC_SCHEMES[exam.id] ?? BANK_SCHEMES[exam.id] ?? null;
+      const plan = (difficulty === 'mixed' ? splitCount(count, { easy: 0.3, medium: 0.4, hard: 0.3 }) : [[difficulty, count]]).filter(([, n]) => n > 0);
+      const generated = await Promise.all(
+        plan.map(([level, n]) => questionGenerator.generate({ exam: scheme ? { ...exam, scheme } : exam, stage: null, topics, difficulty: level, count: n, language })),
+      );
+      const fresh = generated.filter((g) => !g.isPreview).flatMap((g) => g.questions);
+      if (!fresh.length) return 0;
+      const subjectOf = (topicId) => topicIndex(exam.id).get(topicId)?.subject.id ?? null;
+      const stored = await bank.add(fresh, { examId: exam.id, language, model: generated.find((g) => g.model)?.model ?? null, pools, examsOf: examsForTopic, subjectOf });
+      return stored.length;
+    };
+    registerMockRoutes(api, {
+      requireAuth, httpError, isAdmin, bank, practice, library, reports: questionReports, config, subscription, now: mockNow, analyzer: mockAnalyzer, papers: paperBank,
+      aiTopUp: questionGenerator && !(questionGenerator instanceof SampleQuestionGenerator) ? mockTopUp : null,
+      timingLog,
+    });
   }
   // Quick Revision (src/services/revisionRoutes.js): shared, validated revision per chapter.
   if (revisionStore && revisionGenerator) {
     // sectionJobs = cross-instance generation lease (one AI call per chapter copy even with several servers).
-    registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, store: revisionStore, generator: revisionGenerator, notesQuota, categoryIds, jobs: sectionJobs ?? null, ...(revisionLease ?? {}) });
+    registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, store: revisionStore, generator: revisionGenerator, notesQuota, categoryIds, jobs: sectionJobs ?? null, timingLog, ...(revisionLease ?? {}) });
   }
   // Admin Syllabus Audit (read-only; never part of the student syllabus).
   registerSyllabusAuditRoutes(api, { requireAuth, httpError, isAdmin });

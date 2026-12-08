@@ -246,7 +246,8 @@ function makeApp() {
     sectionJobs: new SectionJobs(db),
     notesQuota: new NotesQuota(db, { perHour: 500 }),
     sectionGenerator: { generate: async () => { throw new Error('unused'); } },
-    notesGenerator: new GeminiNotesGenerator({ geminiApiKey: 'k', notesModels: ['gemini-test'], timeoutMs: 20_000 }, fakeFetch, { warn() {}, error() {}, log() {} }),
+    // The single-request stream (NOTES_PARALLEL=false); parallel parts: notesParallel.test.js.
+    notesGenerator: new GeminiNotesGenerator({ geminiApiKey: 'k', notesModels: ['gemini-test'], timeoutMs: 20_000, notesParallel: false }, fakeFetch, { warn() {}, error() {}, log() {} }),
     notesCache: new NotesCache(db),
     notesStreamOptions: { waitPollMs: 100, waitMaxMs: 30_000, heartbeatMs: 1000, log: { log() {}, error() {} } },
   });

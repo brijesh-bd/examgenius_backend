@@ -13,6 +13,7 @@ import { toPublicSession } from './practiceStore.js';
 import { mockClock, negativeMarksOf, ruleAnalysis } from './mockSession.js';
 import { toPublicSet } from './libraryStore.js';
 import { resolvePattern } from './paperBank.js';
+import { logAi, stepTimer } from './aiLog.js';
 
 export const MOCK_KINDS = ['full', 'subject', 'chapter', 'custom'];
 /** Default level mix for "mixed" tests (configurable per call site). */
@@ -53,9 +54,44 @@ export function levelPlan(difficulty, count, mix = MIXED_DISTRIBUTION) {
   return [['easy', easy], ['medium', count - easy - hard], ['hard', hard]].filter(([, n]) => n > 0);
 }
 
-export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports, config, subscription = null, now = () => new Date(), analyzer = null, papers = null }) {
+export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports, config, subscription = null, now = () => new Date(), analyzer = null, papers = null, aiTopUp = null, timingLog = null }) {
   // Learning-only subjects (Computer Networks, Physics, …) are not mock-test sections.
   const subjectsOf = (exam) => (getSyllabus(exam.id)?.subjects ?? []).filter((s) => !s.learningOnly);
+  // Most questions the AI may write for ONE mock start (0 = bank only).
+  const topUpMax = aiTopUp ? Math.max(0, config.ai?.mockAiTopUpMax ?? 0) : 0;
+
+  /**
+   * Stored questions first: when fewer than [count] approved questions of
+   * this selection are NEW to the student, the AI writes the shortfall
+   * (capped by MOCK_AI_TOPUP_MAX) into the shared bank before the test is
+   * picked — every subject at once, in parallel batches. Best effort: if the
+   * AI fails, the test is still built from stored questions (repeats allowed)
+   * exactly as before. Returns how many questions were added.
+   */
+  async function topUpIfShort({ exam, groups, difficulty, language, seenIds, timer }) {
+    if (!topUpMax) return 0;
+    const short = await timer.step('unseenCount', () =>
+      Promise.all(groups.map(async (g) => Math.max(0, g.count - (await bank.eligibleUnseenCount({ topicIds: g.topics.map((t) => t.id), difficulty, language, seenIds, examId: exam.id }))))),
+    );
+    let budget = topUpMax;
+    const work = groups
+      .map((g, i) => {
+        const n = Math.min(short[i], budget);
+        budget -= n;
+        return { ...g, missing: n };
+      })
+      .filter((g) => g.missing > 0);
+    if (!work.length) return 0;
+    try {
+      const added = await timer.step('aiTopUp', () =>
+        Promise.all(work.map((g) => aiTopUp({ exam, subject: g.subject, topics: g.topics, difficulty, language, count: g.missing }))),
+      );
+      return added.reduce((a, n) => a + n, 0);
+    } catch (err) {
+      logAi(timingLog, 'mock_ai_topup', { outcome: 'error', examId: exam.id, missing: work.reduce((a, g) => a + g.missing, 0), code: err?.code ?? null, message: String(err?.message ?? '').slice(0, 200) });
+      return 0;
+    }
+  }
   const practiceMarking = { marks: config.practice?.correctMark ?? 1, negative: config.practice?.negativeMark ?? 0.25 };
 
   function examOr404(examId) {
@@ -220,10 +256,26 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
   }
 
   async function start(body, exam, userId) {
+    // Where the time goes (one `mock_start` log line per test).
+    const timer = stepTimer();
+    let aiAdded = 0;
+    try {
+      const session = await startTimed(body, exam, userId, timer, (n) => (aiAdded += n));
+      timer.done(timingLog, 'mock_start', { outcome: 'ok', examId: exam.id, kind: body.kind, questions: session.questions?.length ?? null, aiAdded });
+      return session;
+    } catch (err) {
+      timer.done(timingLog, 'mock_start', { outcome: 'error', examId: exam.id, kind: body.kind, code: err.code ?? null, aiAdded });
+      throw err;
+    }
+  }
+
+  async function startTimed(body, exam, userId, timer, noteAdded) {
     const subjects = subjectsOf(exam);
     const subjectById = new Map(subjects.map((s) => [s.id, s]));
     const topicInfo = new Map(subjects.flatMap((s) => s.topics.map((t) => [t.id, { topic: t, subject: s }])));
-    const seenIds = await bank.seenBy(userId);
+    const seenIds = await timer.step('seen', () => bank.seenBy(userId));
+    const topicsFor = (subject, ids = subject.topics.map((t) => t.id)) =>
+      ids.map((id) => ({ id, name: topicInfo.get(id).topic.name, subjectName: subject.name, subjectId: subject.id }));
     let questions = [];
     let timeLimitSeconds;
     let sections;
@@ -280,13 +332,27 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
         );
       }
       patternId = pattern.id;
+      // Too few NEW questions in a section: the AI writes the shortfall first (capped).
+      noteAdded(
+        await topUpIfShort({
+          exam,
+          groups: pattern.sections.map((sec) => ({ subject: subjectById.get(sec.subjectId), topics: topicsFor(subjectById.get(sec.subjectId)), count: sec.questions })),
+          difficulty: body.difficulty,
+          language: body.language,
+          seenIds,
+          timer,
+        }),
+      );
       // Check every section first: never a silently incomplete full-length test.
-      const perSection = [];
-      for (const sec of pattern.sections) {
-        const subject = subjectById.get(sec.subjectId);
-        const sum = await countFor(subject.topics.map((t) => t.id), body.language, null, exam.id);
-        perSection.push({ name: sec.name, subjectId: sec.subjectId, requested: sec.questions, available: sum.total });
-      }
+      const perSection = await timer.step('count', () =>
+        Promise.all(
+          pattern.sections.map(async (sec) => {
+            const subject = subjectById.get(sec.subjectId);
+            const sum = await countFor(subject.topics.map((t) => t.id), body.language, null, exam.id);
+            return { name: sec.name, subjectId: sec.subjectId, requested: sec.questions, available: sum.total };
+          }),
+        ),
+      );
       if (perSection.some((s) => s.available < s.requested)) {
         throw insufficient({
           kind: 'full',
@@ -295,20 +361,30 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
           sections: perSection,
         });
       }
-      for (const sec of pattern.sections) {
-        const subject = subjectById.get(sec.subjectId);
-        const picked = await pickFor({
-          topicIds: subject.topics.map((t) => t.id),
+      // Sections of different subjects never share a question: pick them all at
+      // once. (Two sections of one subject: one after another, so no repeats.)
+      const distinct = new Set(pattern.sections.map((s) => s.subjectId)).size === pattern.sections.length;
+      const pickSection = (sec, excludeIds) =>
+        pickFor({
+          topicIds: subjectById.get(sec.subjectId).topics.map((t) => t.id),
           difficulty: body.difficulty,
           language: body.language,
           count: sec.questions,
-          excludeIds: questions.map((q) => q.bankId),
+          excludeIds,
           seenIds,
           examId: exam.id,
         });
+      const pickedPerSection = await timer.step('pick', async () => {
+        if (distinct) return Promise.all(pattern.sections.map((sec) => pickSection(sec, [])));
+        const out = [];
+        for (const sec of pattern.sections) out.push(await pickSection(sec, out.flat().map((q) => q.bankId)));
+        return out;
+      });
+      pattern.sections.forEach((sec, i) => {
+        const picked = pickedPerSection[i];
         if (picked.length < sec.questions) throw insufficient({ kind: 'full', requested: pattern.totalQuestions, available: questions.length + picked.length, sections: perSection });
-        questions.push(...picked.map((q) => tag(q, subject, { marks: sec.marksPerQuestion, negative: sec.negativePerQuestion }, sec.name)));
-      }
+        questions.push(...picked.map((q) => tag(q, subjectById.get(sec.subjectId), { marks: sec.marksPerQuestion, negative: sec.negativePerQuestion }, sec.name)));
+      });
       timeLimitSeconds = pattern.durationMinutes * 60;
       sections = pattern.sections.map((s) => ({ name: s.name, subjectId: s.subjectId, questions: s.questions, minutes: s.minutes, marksPerQuestion: s.marksPerQuestion, negativePerQuestion: s.negativePerQuestion }));
       fullMeta = {
@@ -345,7 +421,27 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
       }
       if (topicIds.some((id) => !topicInfo.has(id))) throw httpError(400, 'Unknown chapter for this exam');
       const count = body.count ?? 25;
-      const sum = await countFor(topicIds, body.language, null, exam.id);
+      // Too few NEW questions: the AI writes the shortfall first (per subject, in parallel).
+      const bySubjectIds = new Map();
+      for (const id of topicIds) {
+        const sid = topicInfo.get(id).subject.id;
+        bySubjectIds.set(sid, [...(bySubjectIds.get(sid) ?? []), id]);
+      }
+      noteAdded(
+        await topUpIfShort({
+          exam,
+          groups: [...bySubjectIds].map(([sid, ids]) => ({
+            subject: subjectById.get(sid),
+            topics: topicsFor(subjectById.get(sid), ids),
+            count: Math.ceil((count * ids.length) / topicIds.length),
+          })),
+          difficulty: body.difficulty,
+          language: body.language,
+          seenIds,
+          timer,
+        }),
+      );
+      const sum = await timer.step('count', () => countFor(topicIds, body.language, null, exam.id));
       const have = usable(sum, body.difficulty);
       if (have < count && !(body.acceptAvailable && have >= MOCK_LIMITS.minCount)) {
         throw insufficient({ kind: body.kind, requested: count, available: have, byLevel: sum });

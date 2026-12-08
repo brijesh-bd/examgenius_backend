@@ -53,6 +53,34 @@ export function logAi(log, event, fields) {
   return line;
 }
 
+/**
+ * Where the time of one request goes, step by step (for the slow-path logs):
+ *   const t = stepTimer();
+ *   const seen = await t.step('seen', () => bank.seenBy(id));
+ *   t.done(log, 'practice_generate', { examId, outcome: 'ok' });
+ * → one line `{event, steps: {seen: 12, ai: 8300, …}, totalMs, slowest}`.
+ * Steps that run in parallel are timed separately (their sum can exceed totalMs).
+ */
+export function stepTimer(now = () => Date.now()) {
+  const t0 = now();
+  const steps = {};
+  return {
+    steps,
+    async step(name, fn) {
+      const s = now();
+      try {
+        return await fn();
+      } finally {
+        steps[name] = (steps[name] ?? 0) + (now() - s);
+      }
+    },
+    done(log, event, fields = {}) {
+      const slowest = Object.entries(steps).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+      return logAi(log, event, { ...fields, totalMs: now() - t0, steps, slowest });
+    },
+  };
+}
+
 /** Fields describing a failed AI call (code, status, stage), from a tagged error. */
 export function errorFields(err) {
   if (!err) return {};

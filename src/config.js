@@ -80,6 +80,18 @@ export const config = {
       idleMs: Number(env.AI_STREAM_IDLE_MS ?? 60_000),
       deadlineMs: Number(env.AI_STREAM_DEADLINE_MS ?? 480_000),
     },
+    // Streamed study notes as parallel parts (concept, facts, tricks, examples):
+    // ~as long as the longest part instead of all of them. Uses 4 requests per
+    // notes instead of 1 (matters on a per-request quota). false = one request.
+    notesParallel: (env.NOTES_PARALLEL ?? 'true') !== 'false',
+    // Question sets: one request per batch of this many questions, batches in
+    // parallel (a 40-question set = 4 short requests instead of 1 long one).
+    questionBatchSize: Math.max(1, Number(env.AI_QUESTION_BATCH ?? 10)),
+    // Most question requests in flight at once on this server (all students).
+    aiParallelCalls: Math.max(1, Number(env.AI_PARALLEL_CALLS ?? 6)),
+    // Student mock tests: when the approved bank is short, write at most this
+    // many missing questions with AI (0 = never; the test then needs the bank).
+    mockAiTopUpMax: Math.max(0, Number(env.MOCK_AI_TOPUP_MAX ?? 30)),
     // When every model fails, serve labelled sample questions instead of an error.
     fallbackToSamples: (env.AI_FALLBACK_TO_SAMPLES ?? 'true') === 'true',
     // Hard cap per request (any plan); plan limits below are usually lower.

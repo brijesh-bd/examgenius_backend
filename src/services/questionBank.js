@@ -63,13 +63,13 @@ export class QuestionBank {
     // (direct) or with a node between the selection and those concepts (inherited).
     if (nodeIds) base.$and = [nodeScope(nodeIds, inheritedNodeIds, includeUntagged)];
     const perTopic = Math.ceil(count / topicIds.length);
-    const picked = [];
-    for (const topicId of topicIds) {
-      const rows = await this.bank
-        .aggregate([{ $match: { ...base, topicId } }, { $sample: { size: perTopic } }])
-        .toArray();
-      picked.push(...rows);
-    }
+    // One sample per topic, all at once (a subject mock has dozens of topics:
+    // one query after another added up to seconds).
+    const picked = (
+      await Promise.all(
+        topicIds.map((topicId) => this.bank.aggregate([{ $match: { ...base, topicId } }, { $sample: { size: perTopic } }]).toArray()),
+      )
+    ).flat();
     // Top up from any requested topic if some topics were thin.
     if (picked.length < count) {
       const have = picked.map((q) => q._id);
@@ -223,6 +223,13 @@ export class QuestionBank {
       out.set(_id.t, c);
     }
     return out;
+  }
+
+  /** Approved questions of these topics this student has NOT met yet (mock tests: AI writes only the rest). */
+  eligibleUnseenCount({ topicIds, difficulty = null, language, seenIds = [], examId = null, stage = null }) {
+    const match = { language, source: 'ai', topicId: { $in: topicIds }, ...ELIGIBLE, ...scopeFilter({ examId, stage }), _id: { $nin: seenIds } };
+    if (difficulty && difficulty !== 'mixed') match.difficulty = difficulty;
+    return this.bank.countDocuments(match);
   }
 
   /**

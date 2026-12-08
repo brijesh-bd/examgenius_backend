@@ -341,6 +341,61 @@ RESPONSE_SCHEMA.propertyOrdering = [
   'flowcharts', 'graphs', 'charts', 'diagrams', 'tips', 'mistakes', 'keyPoints', 'quickRevision', 'mcqs', 'nextTopics',
 ];
 
+/**
+ * Complete notes written as PARALLEL PARTS (config.ai.notesParallel, on by
+ * default): one streamed request per part, all at the same time, so the
+ * notes take as long as the longest part instead of the sum of all. Every
+ * part gets the same system prompt (same teaching rules and quality bar) and
+ * the same syllabus scope; each fills only its own fields. The parts' fields
+ * never overlap, so their streamed blocks (key + index) never collide.
+ * maxOutputTokens: what each part needs with room to spare (Gemini counts
+ * thinking tokens too); a cut-off part is rejected, never saved.
+ */
+export const NOTE_PARTS = [
+  {
+    id: 'concept',
+    fields: ['overview', 'explanation'],
+    maxOutputTokens: 65_536,
+    task: 'the overview and the complete teaching explanation: every section of the syllabus scope in order, beginner-first, with its visuals',
+  },
+  {
+    id: 'facts',
+    fields: ['concepts', 'formulas', 'tables', 'codeExamples', 'flowcharts', 'graphs', 'charts', 'diagrams', 'keyPoints', 'nextTopics'],
+    maxOutputTokens: 24_576,
+    task: 'the important facts: key definitions (concepts), every formula with the meaning of each symbol, comparison tables, code examples only where the subject needs them, and the key points this exam tests',
+  },
+  {
+    id: 'tricks',
+    fields: ['tips', 'mistakes', 'quickRevision'],
+    maxOutputTokens: 12_288,
+    task: 'the short tricks: shortcuts and exam tips, common mistakes and confusions with how to avoid them, and one-line quick-revision points',
+  },
+  {
+    id: 'examples',
+    fields: ['examples'],
+    maxOutputTokens: 32_768,
+    task: 'the solved example questions: exam-level problems that cover the scope from easy to hard, each with a full step-by-step solution and the final answer',
+  },
+];
+
+/** RESPONSE_SCHEMA limited to one part's fields (same item shapes, same order). */
+export function partSchema(fields) {
+  const schema = obj(Object.fromEntries(fields.map((f) => [f, RESPONSE_SCHEMA.properties[f]])));
+  schema.propertyOrdering = RESPONSE_SCHEMA.propertyOrdering.filter((k) => fields.includes(k));
+  return schema;
+}
+
+/** The per-request prompt of one part: the usual request + which fields this part writes. */
+export function partUserPrompt(request, part, parts = NOTE_PARTS) {
+  const others = parts.filter((p) => p.id !== part.id);
+  return `${completeUserPrompt(request)}
+
+PARALLEL PART "${part.id}": these notes are written in ${parts.length} parts at the same time, each by a separate request with this same scope.
+THIS request writes ONLY ${part.task}.
+Fill ONLY these fields: ${part.fields.join(', ')}.
+The other parts write: ${others.map((p) => p.fields.join(', ')).join(' | ')}. Do not write their content here and do not repeat it in other words.`;
+}
+
 export function buildNotesPrompt({
   exam,
   subject,
@@ -408,9 +463,12 @@ export class UnavailableNotesGenerator {
 }
 
 export class GeminiNotesGenerator {
-  constructor({ geminiApiKey, notesModels, timeoutMs, stream = null }, fetchImpl = fetch, log = console) {
+  constructor({ geminiApiKey, notesModels, timeoutMs, stream = null, notesParallel = true }, fetchImpl = fetch, log = console) {
     // Study notes never use Flash-Lite models (config already filters them).
     this.models = (notesModels ?? []).filter((m) => !isLiteModel(m));
+    // Streamed complete notes as parallel parts (NOTE_PARTS); false = one request.
+    this.parallel = notesParallel !== false;
+    this.log = log;
     // Notes are long; give each model more time than a question set.
     this.client = new GeminiJsonClient({
       apiKey: geminiApiKey,
@@ -446,7 +504,137 @@ export class GeminiNotesGenerator {
    * with the full, validated content. Fallback to the next model happens
    * only before any output; never a second paid generation mid-stream.
    */
-  async generateStream(request, { onPartial = () => {}, partialEveryMs = 400, onBlock = null, onDraft = null, onReset = null, wantsPartial = () => true, draftEveryMs = 700 } = {}) {
+  async generateStream(request, handlers = {}) {
+    return this.parallel ? this.#streamParts(request, handlers) : this.#streamSingle(request, handlers);
+  }
+
+  /**
+   * Every NOTE_PARTS request at once. Blocks of each part are sent as soon as
+   * they close; `onProgress({part, state, done, total})` says which part is
+   * writing / done / retrying. A part that fails is retried ONCE (only that
+   * part: the others keep their output); if it fails again, the other parts
+   * are cancelled and the error is final. Resolves with the merged notes,
+   * validated exactly like single-request notes.
+   */
+  async #streamParts(request, { onPartial = () => {}, partialEveryMs = 400, onBlock = null, onDraft = null, onReset = null, onProgress = null, wantsPartial = () => true, draftEveryMs = 700 } = {}) {
+    const started = Date.now();
+    const stop = new AbortController();
+    const systemPrompt = completeSystemPrompt(request.subjectGuide);
+    const total = NOTE_PARTS.length;
+    let done = 0;
+    // Legacy whole-content previews (protocol 1): latest readable fields per part.
+    const previews = new Map();
+    let lastSent = 0;
+    const sendPartial = (force = false) => {
+      const now = Date.now();
+      if (!wantsPartial() || (!force && now - lastSent < partialEveryMs)) return;
+      const concept = previews.get('concept');
+      if (!concept?.overview) return;
+      lastSent = now;
+      onPartial(Object.assign(validateEmpty(), ...previews.values()));
+    };
+    const pick = (obj, fields) => Object.fromEntries(fields.map((f) => [f, obj?.[f] ?? (f === 'overview' ? '' : [])]));
+
+    const runPart = async (part) => {
+      for (let attempt = 0; ; attempt++) {
+        let emitted = false;
+        let lastDraft = 0;
+        let lastDraftKey = '';
+        let lastLength = 0;
+        const extractor = createBlockExtractor({
+          onBlock: ({ key, index, value }) => {
+            const item = previewBlock(key, value);
+            if (item == null) return;
+            emitted = true;
+            onBlock?.({ key, index, item });
+          },
+          wantsDraft: (key) => key === 'explanation' && Date.now() - lastDraft >= draftEveryMs,
+          onDraft: onDraft
+            ? ({ key, index, value }) => {
+                const now = Date.now();
+                if (key !== 'explanation' || now - lastDraft < draftEveryMs) return;
+                lastDraft = now;
+                const draft = previewDraft(value);
+                const sig = draft ? `${index}:${draft.body.length}` : '';
+                if (!draft || sig === lastDraftKey) return;
+                lastDraftKey = sig;
+                emitted = true;
+                onDraft({ key, index, item: draft });
+              }
+            : null,
+        });
+        onProgress?.({ part: part.id, state: attempt ? 'retrying' : 'writing', done, total });
+        const t0 = Date.now();
+        try {
+          const r = await streamJson(this.client, {
+            models: this.models,
+            label: `notes-${part.id}`,
+            systemPrompt,
+            prompt: partUserPrompt(request, part),
+            schema: partSchema(part.fields),
+            maxOutputTokens: part.maxOutputTokens,
+            signal: stop.signal,
+            // The teaching part carries the completeness floor (overview + enough sections).
+            validate: part.id === 'concept'
+              ? (raw) => {
+                  validateNoteContent(pick(raw, part.fields), NOTE_SECTIONS, { coverage: 'complete' });
+                  return raw;
+                }
+              : (raw) => raw,
+            onText: (text) => {
+              if (onBlock) extractor.push(text);
+              if (part.id !== 'concept' || !wantsPartial() || text.length === lastLength) return;
+              const preview = previewNoteContent(parsePartialJson(text));
+              if (!preview) return;
+              lastLength = text.length;
+              previews.set(part.id, pick(preview, part.fields));
+              sendPartial();
+            },
+          });
+          done++;
+          if (part.id !== 'concept') {
+            try {
+              previews.set(part.id, pick(validateNoteContent({ overview: '-', ...r.json }, NOTE_SECTIONS), part.fields));
+            } catch {
+              // Nothing showable in this part: the merged validation decides.
+            }
+          }
+          sendPartial(true);
+          onProgress?.({ part: part.id, state: 'done', done, total, ms: Date.now() - t0 });
+          return { ...r, part: part.id, ms: Date.now() - t0 };
+        } catch (err) {
+          if (stop.signal.aborted || err.cancelled || attempt >= 1 || !retryablePart(err)) throw Object.assign(err, { part: part.id });
+          this.log?.warn?.(`[notes-${part.id}] failed (${err.code ?? err.message}) — retrying this part once`);
+          // Drop what this part showed; the retry writes it again.
+          if (emitted) onReset?.({ keys: part.fields });
+          previews.delete(part.id);
+        }
+      }
+    };
+
+    const results = await Promise.all(
+      NOTE_PARTS.map((part) =>
+        runPart(part).catch((err) => {
+          // One part failed for good: stop paying for the others.
+          stop.abort();
+          throw err;
+        }),
+      ),
+    );
+    const merged = Object.assign({}, ...results.map((r) => r.json));
+    const content = validateNoteContent(merged, NOTE_SECTIONS, { coverage: 'complete' });
+    const concept = results.find((r) => r.part === 'concept');
+    return {
+      content,
+      model: concept.model,
+      usage: sumUsage(results.map((r) => r.usage)),
+      ttfbMs: Math.min(...results.map((r) => r.ttfbMs ?? Infinity)),
+      aiMs: Date.now() - started,
+      parts: results.map((r) => ({ id: r.part, model: r.model, ms: r.ms, firstOutputMs: r.ttfbMs ?? null, outputTokens: r.usage?.candidatesTokenCount ?? null })),
+    };
+  }
+
+  async #streamSingle(request, { onPartial = () => {}, partialEveryMs = 400, onBlock = null, onDraft = null, onReset = null, wantsPartial = () => true, draftEveryMs = 700 } = {}) {
     let lastSent = 0;
     let lastLength = 0;
     let lastDraft = 0;
@@ -505,6 +693,26 @@ export class GeminiNotesGenerator {
     });
     return { content: result.json, model: result.model, usage: result.usage, ttfbMs: result.ttfbMs, aiMs: result.aiMs };
   }
+}
+
+/**
+ * A failed notes part worth ONE more try: a broken or cut-short stream, an
+ * unreadable / incomplete answer, a busy model. Never: used-up quota, a bad
+ * key or request, a blocked or truncated answer (the same request would end
+ * the same way), the overall deadline, or a cancelled part.
+ */
+export function retryablePart(err) {
+  if (!err || err.cancelled || err.quotaExhausted || err.permanent || err.deadline) return false;
+  if (err.code === 'AI_DECLINED' || err.code === 'AI_TRUNCATED') return false;
+  return err instanceof GenerationError || Boolean(err.transient || err.interrupted || err.timedOut);
+}
+
+/** Token usage of several requests added up (Gemini usageMetadata shape). */
+export function sumUsage(list) {
+  const keys = ['promptTokenCount', 'candidatesTokenCount', 'cachedContentTokenCount', 'thoughtsTokenCount', 'totalTokenCount'];
+  const present = list.filter(Boolean);
+  if (!present.length) return null;
+  return Object.fromEntries(keys.map((k) => [k, present.reduce((a, u) => a + (u[k] ?? 0), 0)]));
 }
 
 /**

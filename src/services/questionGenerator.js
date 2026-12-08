@@ -159,16 +159,23 @@ const RESPONSE_SCHEMA = {
  */
 
 export class GeminiQuestionGenerator {
-  constructor({ geminiApiKey, geminiModels, timeoutMs }, fetchImpl = fetch, log = console) {
+  constructor({ geminiApiKey, geminiModels, timeoutMs, questionBatchSize = 10, aiParallelCalls = 6 }, fetchImpl = fetch, log = console) {
     this.apiKey = geminiApiKey;
     this.models = geminiModels;
     this.timeoutMs = timeoutMs;
     this.fetch = fetchImpl;
     this.log = log;
+    // A set is written as batches of at most this many questions, in parallel.
+    this.batchSize = Math.max(1, questionBatchSize);
+    // Requests in flight at once on this server (every student's batches share it).
+    this.limit = createLimiter(aiParallelCalls);
   }
 
-  buildPrompt({ exam, stage = null, topics, difficulty, count, language }) {
-    const topicList = topics
+  buildPrompt({ exam, stage = null, topics, difficulty, count, language, batch = null }) {
+    // Parallel batches of one set: each starts at a different topic and is
+    // told to vary, so the batches do not all write the same first questions.
+    const ordered = batch ? [...topics.slice(batch.index % topics.length), ...topics.slice(0, batch.index % topics.length)] : topics;
+    const topicList = ordered
       .map((t) => {
         const head = `- ${t.id}: ${t.name} (${t.subjectName})`;
         if (!t.concepts?.length) return head;
@@ -190,7 +197,8 @@ Number of questions: ${count}
 Spread the questions evenly across these syllabus topics:
 ${topicList}
 
-${lang}
+${lang}${batch ? `
+This is batch ${batch.index + 1} of ${batch.total} of one practice set, written in parallel. Avoid the most obvious textbook questions${batch.index > 0 ? ', and lean towards the less common sub-concepts, question patterns and number ranges' : ''} so the batches do not overlap.` : ''}
 Write ${count} exam-level questions for ${exam.name}.`;
   }
 
@@ -199,11 +207,12 @@ Write ${count} exam-level questions for ${exam.name}.`;
     const t0 = Date.now();
     const stats = { attempts: 0, models: [] };
     try {
-      const r = await this.#generate(request, stats);
+      const r = await this.#generateBatches(request, stats);
       logAi(this.log, 'ai_generation', {
         op: 'questions', mode: 'json', outcome: 'ok', model: r.model, primaryModel: this.models[0],
-        attempts: stats.attempts, retries: stats.attempts - 1, fallbackUsed: r.model !== this.models[0],
-        modelsTried: stats.models, durationMs: Date.now() - t0, requested: request.count, delivered: r.questions.length,
+        attempts: stats.attempts, retries: stats.attempts - r.batches, fallbackUsed: r.model !== this.models[0],
+        modelsTried: [...new Set(stats.models)], durationMs: Date.now() - t0, requested: request.count, delivered: r.questions.length,
+        batches: r.batches, batchMs: r.batchMs,
       });
       return r;
     } catch (err) {
@@ -216,27 +225,66 @@ Write ${count} exam-level questions for ${exam.name}.`;
     }
   }
 
+  /**
+   * A set of more than `batchSize` questions: several short requests AT THE
+   * SAME TIME (e.g. 40 = 4 × 10) instead of one long one. Each batch asks for
+   * one spare question, so a rejected question rarely needs a second,
+   * sequential request. Duplicates across batches are dropped. A failed
+   * batch is tried once more; if it fails again the set is delivered with
+   * the questions that are ready (the route refunds the rest), unless no
+   * batch worked at all.
+   */
+  async #generateBatches(request, stats) {
+    const sizes = splitBatches(request.count, this.batchSize);
+    const run = (n, index) => {
+      const t = Date.now();
+      const batch = sizes.length > 1 ? { index, total: sizes.length } : null;
+      return this.limit(() => this.#generate({ ...request, count: n, ask: n + (n >= 3 ? 1 : 0), batch }, stats)).then((r) => ({ ...r, ms: Date.now() - t }));
+    };
+    let settled = await Promise.allSettled(sizes.map(run));
+    // Some batches worked, some did not (each already tried every model): one
+    // more try for the failed ones, so the set is complete. When EVERY batch
+    // failed the AI is down or out of quota: fail at once, no extra wait.
+    const again = settled.map((s, i) => (s.status === 'rejected' && retryableBatch(s.reason) ? i : -1)).filter((i) => i >= 0);
+    if (again.length && settled.some((s) => s.status === 'fulfilled')) {
+      const retried = await Promise.allSettled(again.map((i) => run(sizes[i], i)));
+      settled = settled.map((s, i) => (again.includes(i) ? retried[again.indexOf(i)] : s));
+    }
+    const ok = settled.filter((s) => s.status === 'fulfilled').map((s) => s.value);
+    if (!ok.length) {
+      const errors = settled.map((s) => s.reason);
+      // The most telling error: used-up quota / bad key first, then the first one.
+      throw errors.find((e) => e?.quotaExhausted) ?? errors.find((e) => e instanceof AiServiceError && !e.retryable) ?? errors[0];
+    }
+    const questions = dedupeQuestions(ok.flatMap((r) => r.questions)).slice(0, request.count);
+    return { questions, isPreview: false, model: ok[0].model, batches: sizes.length, batchMs: ok.map((r) => r.ms) };
+  }
+
   async #generate(request, stats) {
-    const prompt = this.buildPrompt(request);
+    // `ask`: questions requested from the AI (the batch size + a spare one).
+    const prompt = this.buildPrompt({ ...request, count: request.ask ?? request.count });
+    const maxOutputTokens = questionTokenBudget(request.ask ?? request.count);
     let lastError = null;
     for (const model of this.models) {
       try {
         stats.attempts++;
         stats.models.push(model);
-        const raw = await this.#call(model, prompt);
-        let questions = this.#validate(raw, request);
+        const raw = await this.#call(model, prompt, maxOutputTokens);
+        // Keep the spare question too: it replaces one dropped as a duplicate of another batch.
+        const keep = request.ask ?? request.count;
+        let questions = this.#validate(raw, { ...request, count: keep });
         if (questions.length === 0) throw new GenerationError('No valid questions were generated. Please try again.');
         // Invalid questions were rejected: ask once more for the missing ones.
         const missing = request.count - questions.length;
         if (missing > 0) {
           try {
-            const extra = await this.#call(model, this.buildPrompt({ ...request, count: missing }));
+            const extra = await this.#call(model, this.buildPrompt({ ...request, count: missing }), questionTokenBudget(missing));
             questions = [...questions, ...this.#validate(extra, request, questions).slice(0, missing)];
           } catch (err) {
             this.log.warn?.(`Top-up generation failed (${err.message}); keeping ${questions.length} questions`);
           }
         }
-        return { questions: questions.slice(0, request.count), isPreview: false, model };
+        return { questions: questions.slice(0, keep), isPreview: false, model };
       } catch (err) {
         lastError = err;
         if (err instanceof AiServiceError && !err.retryable) throw err; // bad key etc.
@@ -252,7 +300,7 @@ Write ${count} exam-level questions for ${exam.name}.`;
       : new AiServiceError('AI is busy right now. Please try again shortly.', true);
   }
 
-  async #call(model, prompt) {
+  async #call(model, prompt, maxOutputTokens = null) {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), this.timeoutMs);
     let res;
@@ -270,6 +318,7 @@ Write ${count} exam-level questions for ${exam.name}.`;
               responseMimeType: 'application/json',
               responseSchema: RESPONSE_SCHEMA,
               temperature: 0.7,
+              ...(maxOutputTokens ? { maxOutputTokens } : {}),
             },
           }),
         },
@@ -331,6 +380,62 @@ Write ${count} exam-level questions for ${exam.name}.`;
         ...(q.visual ? { visual: q.visual } : {}),
       }));
   }
+}
+
+/** `count` split into near-equal batches of at most `size` (25, 10 → [9, 8, 8]). */
+export function splitBatches(count, size) {
+  if (count <= size) return [count];
+  const n = Math.ceil(count / size);
+  return Array.from({ length: n }, (_, i) => Math.floor(count / n) + (i < count % n ? 1 : 0));
+}
+
+/**
+ * Output-token cap for `n` questions: ~1,500 per question (steps, wrong-
+ * option reasons, sometimes a chart) plus room for the model's thinking,
+ * which Gemini counts in the same budget. Generous on purpose: a cut-off
+ * answer is rejected, so a tight cap would cost a whole new request.
+ */
+export const questionTokenBudget = (n) => Math.min(65_536, 8_192 + 1_500 * Math.max(1, n));
+
+/** A failed batch worth one more try (busy model, broken / unreadable answer). */
+export function retryableBatch(err) {
+  if (!err || err.quotaExhausted || err.permanent) return false;
+  if (err instanceof AiServiceError && !err.retryable) return false;
+  return err.code !== 'AI_DECLINED' && err.code !== 'AI_TRUNCATED';
+}
+
+/** Same question text (and same chart data) once only, across batches. */
+export function dedupeQuestions(questions) {
+  const seen = new Set();
+  return questions.filter((q) => {
+    const key = `${normText(q.question)}${q.visual ? `#${visualHash(q.visual)}` : ''}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** At most `max` tasks at once; the rest wait their turn (FIFO). */
+export function createLimiter(max) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    if (active >= max || !queue.length) return;
+    active++;
+    const { fn, resolve, reject } = queue.shift();
+    Promise.resolve()
+      .then(fn)
+      .then(resolve, reject)
+      .finally(() => {
+        active--;
+        next();
+      });
+  };
+  return (fn) =>
+    new Promise((resolve, reject) => {
+      queue.push({ fn, resolve, reject });
+      next();
+    });
 }
 
 /** Tries live AI; if it fails for a retryable reason, serves labelled samples. */

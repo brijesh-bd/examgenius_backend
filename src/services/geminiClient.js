@@ -241,7 +241,7 @@ export async function streamJson(client, opts) {
   }
 }
 
-async function streamJsonInner(client, { models, label, systemPrompt, prompt, schema, temperature = 0.4, maxOutputTokens, validate, onText = () => {}, overloadRetriesMs }, stats) {
+async function streamJsonInner(client, { models, label, systemPrompt, prompt, schema, temperature = 0.4, maxOutputTokens, validate, onText = () => {}, overloadRetriesMs, signal = null }, stats) {
   let lastError = null;
   const failed = [];
   // Overloaded (503) / network errors before any output: wait and retry the
@@ -286,7 +286,16 @@ async function streamJsonInner(client, { models, label, systemPrompt, prompt, sc
           ? `no output for ${limits.idleMs}ms`
           : `timed out after ${limits.firstOutputMs}ms waiting for the first output`;
     arm(limits.firstOutputMs, 'first_output');
+    // The caller gave up (e.g. another part of the same notes failed): stop
+    // this stream at once instead of paying for output nobody will use.
+    const cancel = () => {
+      abortedBy = 'cancelled';
+      ctl.abort();
+    };
+    signal?.addEventListener('abort', cancel);
     try {
+      if (signal?.aborted) cancel();
+      if (abortedBy === 'cancelled') throw cancelledError();
       if (Date.now() >= deadlineAt) {
         abortedBy = 'deadline';
         throw tag(new AiServiceError(timeoutError(), true), { timedOut: true, deadline: true, code: 'AI_TIMEOUT' });
@@ -379,7 +388,9 @@ async function streamJsonInner(client, { models, label, systemPrompt, prompt, sc
       const value = validate ? validate(json) : json;
       if (failed.length) client.log.warn?.(`[${label}] stream result from ${model} after: ${failed.join('; ')}`);
       return { json: value, model, usage, ttfbMs, aiMs: Date.now() - started };
-    } catch (err) {
+    } catch (caught) {
+      const err = abortedBy === 'cancelled' ? cancelledError() : caught;
+      if (err.cancelled) throw err;
       lastError = err;
       tried.add(model);
       err.stage ??= validating ? 'validating' : text.length > 0 ? 'streaming' : 'before_output';
@@ -402,6 +413,7 @@ async function streamJsonInner(client, { models, label, systemPrompt, prompt, sc
       // Nothing was produced: the next model may answer.
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
     }
     break;
    }
@@ -443,6 +455,11 @@ export function quotaInfo(body, model) {
 export function isPerModelQuota(quota) {
   const v = quota?.violations ?? [];
   return v.length > 0 && v.every((x) => x.dimensions?.model || /PerModel/i.test(x.id ?? ''));
+}
+
+/** A stream stopped on purpose by its caller (never retried, never shown to a student). */
+function cancelledError() {
+  return tag(new AiServiceError('cancelled by the caller', false), { cancelled: true, code: 'AI_CANCELLED' });
 }
 
 function tag(err, flags) {
