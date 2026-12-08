@@ -38,7 +38,27 @@
       "https://rrbbhopal.gov.in/hcen0625.htm"
     ],
     "sourceNote": "CEN 06/2025 (NTPC Graduate). Official CEN PDF not retrievable this session (RRB sites refused connections / TLS errors); figures from secondary syllabus copies citing CEN 06/2025.",
-    "caveats": "CEN 06/2026 (Graduate, 2026 cycle) exists but its PDF was not read. Confirm 40/30/30 split and 1/3 negative marking from the official CEN. Official notification could not be opened on 2026-12-04 (RRB sites: TLS/connection errors) - Pattern Under Verification.",
+    "caveats": "CEN 06/2026 (Graduate, 2026 cycle) exists but its PDF was not read. Confirm 40/30/30 split and 1/3 negative marking from the official CEN. Official notification could not be opened on 2026-12-04 (RRB sites: TLS/connection errors) - Pattern Under Verification. Re-tried on 2026-12-08: official RRB PDFs still unreachable from the build machine (TLS certificate / timeout / DNS errors), so these figures stay unverified.",
+    "verifiedOn": null,
+    "patternVersion": 1
+  },
+  {
+    "examId": "rrb_ntpc",
+    "name": "RRB NTPC CBT-2",
+    "stage": "CBT-2",
+    "verified": false,
+    "durationMinutes": null,
+    "totalQuestions": null,
+    "totalMarks": null,
+    "marksPerQuestion": null,
+    "negativeMarks": null,
+    "sectionalTiming": false,
+    "sections": [],
+    "sourceUrls": [
+      "https://rrbbhopal.gov.in/hcen0625.htm"
+    ],
+    "sourceNote": "",
+    "caveats": "Figures not filled: on 2026-12-08 no official RRB site could be opened from the build machine (rrbcdg / rrbchennai: TLS certificate error; rrbajmer: timeout; rrbbhopal: DNS). Fill sections, questions, marks, minutes and negative marking from the CEN (Graduate) \"Second Stage CBT\" table, then set verified. Typing Skill Test / CBAT are not objective and not part of the mock.",
     "verifiedOn": null,
     "patternVersion": 1
   },
@@ -88,7 +108,7 @@
       "https://rrbajmer.gov.in/Upload_PDF/Final-Detailed%20CEN%2009-2025%20Level-1-updated%20on%2030012026-639054049190206941.pdf"
     ],
     "sourceNote": "CEN 09/2025 (Level 1). Official PDF located on several RRB sites but could not be fetched (TLS/connection errors); split taken from multiple consistent secondary sources.",
-    "caveats": "Verify against the CEN 09/2025 PDF listed in sourceUrls. Official notification could not be opened on 2026-12-04 (RRB sites: TLS/connection errors) - Pattern Under Verification.",
+    "caveats": "Verify against the CEN 09/2025 PDF listed in sourceUrls. Official notification could not be opened on 2026-12-04 (RRB sites: TLS/connection errors) - Pattern Under Verification. Re-tried on 2026-12-08: official RRB PDFs still unreachable from the build machine (TLS certificate / timeout / DNS errors), so these figures stay unverified.",
     "verifiedOn": null,
     "patternVersion": 1
   },
@@ -131,7 +151,7 @@
       "https://testbook.com/news/rrb-alp-cbt-1-exam-date-2026-out/"
     ],
     "sourceNote": "CEN 01/2026 (ALP). Official PDF unreachable (certificate error). 75 Q / 60 min / 1/3 negative is consistent across sources; section split from Testbook.",
-    "caveats": "Section split conflicts between secondary sites (one gives GS 20). Sources say General Awareness was dropped in 2026; older cycles had Maths, GIR, Basic Science & Engineering, GA. Backend lists 'technical' for ALP — not part of CBT-1 per these sources. Official notification could not be opened on 2026-12-04 (RRB sites: TLS/connection errors) - Pattern Under Verification.",
+    "caveats": "Section split conflicts between secondary sites (one gives GS 20). Sources say General Awareness was dropped in 2026; older cycles had Maths, GIR, Basic Science & Engineering, GA. Backend lists 'technical' for ALP — not part of CBT-1 per these sources. Official notification could not be opened on 2026-12-04 (RRB sites: TLS/connection errors) - Pattern Under Verification. Re-tried on 2026-12-08: official RRB PDFs still unreachable from the build machine (TLS certificate / timeout / DNS errors), so these figures stay unverified.",
     "verifiedOn": null,
     "patternVersion": 1
   },
@@ -379,11 +399,132 @@
     "sourceUrls": [
       "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_cgl_2026.pdf"
     ],
-    "sourceNote": "SSC CGL 2026 notice (uploaded 21-05-2026), para 13.8. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 13.8; negative 0.50 (13.8.2)): figures match.",
+    "sourceNote": "SSC CGL 2026 notice (uploaded 21-05-2026), para 13.8. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 13.8; negative 0.50 (13.8.2)): figures match. Re-checked on 2026-12-08 against the same official PDF: figures and negative marking match.",
     "caveats": "Scribe candidates: 80 min (20 min per section).",
     "sourceTitle": "SSC Combined Graduate Level Examination 2026 notice",
     "examYear": "2026",
-    "verifiedOn": "2026-12-04",
+    "verifiedOn": "2026-12-08",
+    "patternVersion": 1
+  },
+  {
+    "examId": "ssc_cgl",
+    "name": "SSC CGL 2026 Tier-II Paper-I",
+    "stage": "Tier-II Paper-I",
+    "verified": true,
+    "negativeVerified": true,
+    "durationMinutes": 135,
+    "totalQuestions": 150,
+    "totalMarks": 450,
+    "marksPerQuestion": 3,
+    "negativeMarks": 1,
+    "sectionalTiming": true,
+    "sections": [
+      {
+        "name": "Section-I A: Mathematical Abilities",
+        "subjectId": "quant",
+        "questions": 30,
+        "marks": 90,
+        "minutes": 30
+      },
+      {
+        "name": "Section-I B: Reasoning and General Intelligence",
+        "subjectId": "reasoning",
+        "questions": 30,
+        "marks": 90,
+        "minutes": 30
+      },
+      {
+        "name": "Section-II A: English Language and Comprehension",
+        "subjectId": "english",
+        "questions": 45,
+        "marks": 135,
+        "minutes": 40
+      },
+      {
+        "name": "Section-II B: General Awareness",
+        "subjectId": "general_awareness",
+        "questions": 25,
+        "marks": 75,
+        "minutes": 20
+      },
+      {
+        "name": "Section-III: Computer Knowledge Test (qualifying)",
+        "subjectId": "computer",
+        "questions": 20,
+        "marks": 60,
+        "minutes": 15
+      }
+    ],
+    "sourceUrls": [
+      "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_cgl_2026.pdf"
+    ],
+    "sourceNote": "CGL 2026 notice (uploaded 21-05-2026), para 13.9 table (pp. 25-27) and 13.9.4-13.9.8: Section-I 30+30 Q, 60 min (30 min each); Section-II 45+25 Q, 60 min (40 + 20 min); Section-III Computer 20 Q, 15 min; 3 marks each; negative 1 mark in Sections I-III (13.9.8).",
+    "caveats": "Mock covers Session-I only. Section-IV Data Entry Speed Test (Session-II, 15 min) is a skill test and is not part of the mock. Section-III Computer Knowledge is qualifying (16.6) but is scored here like the other sections. Questions in English & Hindi except Section-II A.",
+    "sourceTitle": "SSC Combined Graduate Level Examination 2026 notice",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-08",
+    "patternVersion": 1
+  },
+  {
+    "examId": "ssc_cgl",
+    "name": "SSC CGL 2026 Tier-II Paper-II (Statistics)",
+    "stage": "Tier-II Paper-II (Statistics)",
+    "verified": true,
+    "negativeVerified": true,
+    "durationMinutes": 120,
+    "totalQuestions": 100,
+    "totalMarks": 200,
+    "marksPerQuestion": 2,
+    "negativeMarks": 0.5,
+    "sectionalTiming": false,
+    "sections": [
+      {
+        "name": "Statistics",
+        "subjectId": "statistics",
+        "questions": 100,
+        "marks": 200,
+        "minutes": null
+      }
+    ],
+    "sourceUrls": [
+      "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_cgl_2026.pdf"
+    ],
+    "sourceNote": "CGL 2026 notice para 13.9 table (p. 27): Statistics 100 Q, 100*2 = 200 marks, 2 hours; negative 0.50 per wrong answer in Paper-II and Paper-III (13.9.8).",
+    "caveats": "Only for candidates shortlisted for these posts: JSO / Statistical Investigator Gr-II only (13.9.3).",
+    "sourceTitle": "SSC Combined Graduate Level Examination 2026 notice",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-08",
+    "patternVersion": 1
+  },
+  {
+    "examId": "ssc_cgl",
+    "name": "SSC CGL 2026 Tier-II Paper-III (Finance & Economics)",
+    "stage": "Tier-II Paper-III (Finance & Economics)",
+    "verified": true,
+    "negativeVerified": true,
+    "durationMinutes": 120,
+    "totalQuestions": 100,
+    "totalMarks": 200,
+    "marksPerQuestion": 2,
+    "negativeMarks": 0.5,
+    "sectionalTiming": false,
+    "sections": [
+      {
+        "name": "General Studies (Finance and Economics)",
+        "subjectId": "finance_economics",
+        "questions": 100,
+        "marks": 200,
+        "minutes": null
+      }
+    ],
+    "sourceUrls": [
+      "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_cgl_2026.pdf"
+    ],
+    "sourceNote": "CGL 2026 notice para 13.9 table (p. 27): General Studies (Finance and Economics) 100 Q, 100*2 = 200 marks, 2 hours; negative 0.50 per wrong answer in Paper-II and Paper-III (13.9.8).",
+    "caveats": "Only for candidates shortlisted for these posts: Assistant Audit / Accounts Officer only (13.9.3).",
+    "sourceTitle": "SSC Combined Graduate Level Examination 2026 notice",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-08",
     "patternVersion": 1
   },
   {
@@ -430,11 +571,70 @@
     "sourceUrls": [
       "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_chsl_2026.pdf"
     ],
-    "sourceNote": "SSC CHSL 2026 notice (uploaded 07-09-2026), para 13.8. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 13.8; negative 0.50 (13.8.2)): figures match.",
+    "sourceNote": "SSC CHSL 2026 notice (uploaded 07-09-2026), para 13.8. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 13.8; negative 0.50 (13.8.2)): figures match. Re-checked on 2026-12-08 against the same official PDF: figures and negative marking match.",
     "caveats": "Scribe candidates: 80 min.",
     "sourceTitle": "SSC CHSL Examination 2026 notice",
     "examYear": "2026",
-    "verifiedOn": "2026-12-04",
+    "verifiedOn": "2026-12-08",
+    "patternVersion": 1
+  },
+  {
+    "examId": "ssc_chsl",
+    "name": "SSC CHSL 2026 Tier-II",
+    "stage": "Tier-II",
+    "verified": true,
+    "negativeVerified": true,
+    "durationMinutes": 135,
+    "totalQuestions": 135,
+    "totalMarks": 405,
+    "marksPerQuestion": 3,
+    "negativeMarks": 1,
+    "sectionalTiming": true,
+    "sections": [
+      {
+        "name": "Section-I A: Mathematical Abilities",
+        "subjectId": "quant",
+        "questions": 30,
+        "marks": 90,
+        "minutes": 30
+      },
+      {
+        "name": "Section-I B: Reasoning and General Intelligence",
+        "subjectId": "reasoning",
+        "questions": 30,
+        "marks": 90,
+        "minutes": 30
+      },
+      {
+        "name": "Section-II A: English Language and Comprehension",
+        "subjectId": "english",
+        "questions": 40,
+        "marks": 120,
+        "minutes": 40
+      },
+      {
+        "name": "Section-II B: General Awareness",
+        "subjectId": "general_awareness",
+        "questions": 20,
+        "marks": 60,
+        "minutes": 20
+      },
+      {
+        "name": "Section-III: Computer Knowledge Test (qualifying)",
+        "subjectId": "computer",
+        "questions": 15,
+        "marks": 45,
+        "minutes": 15
+      }
+    ],
+    "sourceUrls": [
+      "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_chsl_2026.pdf"
+    ],
+    "sourceNote": "CHSL 2026 notice (uploaded 07-09-2026), para 13.9 table (pp. 17-18) and 13.9.1-13.9.12: Section-I 30+30 Q, 60 min (30 min each); Section-II 40+20 Q, 60 min (40 + 20 min); Section-III Computer 15 Q, 15 min; 3 marks each; negative 1 mark in Sections I-III (13.9.11).",
+    "caveats": "Mock covers Session-I only. Section-IV Skill Test / Typing Test (Session-II) is not objective and is not part of the mock. Section-III is qualifying (13.9.12) but scored here like the other sections.",
+    "sourceTitle": "SSC Combined Higher Secondary (10+2) Level Examination 2026 notice",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-08",
     "patternVersion": 1
   },
   {
@@ -481,11 +681,11 @@
     "sourceUrls": [
       "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_mts_2025.pdf"
     ],
-    "sourceNote": "SSC MTS & Havaldar 2025 notice (uploaded 26-06-2025), para 14.5. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 14.5; a 2026 notice was not found): figures match.",
+    "sourceNote": "SSC MTS & Havaldar 2025 notice (uploaded 26-06-2025), para 14.5. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 14.5; a 2026 notice was not found): figures match. Re-checked on 2026-12-08 against the same official PDF: figures and negative marking match.",
     "caveats": "Two mandatory sessions on the same day, 45 min each (timer is per session, not per section; 60 min each for scribe candidates). No negative marking in Session-I; 1 mark per wrong answer in Session-II. Session-I is qualifying in past cycles (not re-checked here).",
     "sourceTitle": "SSC MTS & Havaldar Examination 2025 notice",
     "examYear": "2025",
-    "verifiedOn": "2026-12-04",
+    "verifiedOn": "2026-12-08",
     "patternVersion": 1
   },
   {
@@ -532,11 +732,11 @@
     "sourceUrls": [
       "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/notice_01122025.pdf"
     ],
-    "sourceNote": "SSC Constable (GD) in CAPFs, SSF & Rifleman (GD) notice, published 01.12.2025, para 12.1. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 12.1; negative 0.25): figures match.",
+    "sourceNote": "SSC Constable (GD) in CAPFs, SSF & Rifleman (GD) notice, published 01.12.2025, para 12.1. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 12.1; negative 0.25): figures match. Re-checked on 2026-12-08 against the same official PDF: figures and negative marking match.",
     "caveats": "Part-D is English OR Hindi (candidate's choice).",
     "sourceTitle": "SSC Constable (GD) Examination 2026 notice dated 01.12.2025",
     "examYear": "2026",
-    "verifiedOn": "2026-12-04",
+    "verifiedOn": "2026-12-08",
     "patternVersion": 1
   },
   {
@@ -589,50 +789,6 @@
     "patternVersion": 2,
     "examYear": "2026",
     "sourceTitle": "SSC SI in Delhi Police and CAPFs Examination 2026 notice"
-  },
-  {
-    "examId": "ssc_je",
-    "name": "SSC JE Paper-I",
-    "stage": "Paper-I",
-    "verified": true,
-    "durationMinutes": 120,
-    "totalQuestions": 200,
-    "totalMarks": 200,
-    "marksPerQuestion": 1,
-    "negativeMarks": 0.25,
-    "sectionalTiming": false,
-    "sections": [
-      {
-        "name": "General Intelligence and Reasoning",
-        "subjectId": "reasoning",
-        "questions": 50,
-        "marks": 50,
-        "minutes": null
-      },
-      {
-        "name": "General Awareness",
-        "subjectId": "general_awareness",
-        "questions": 50,
-        "marks": 50,
-        "minutes": null
-      },
-      {
-        "name": "General Engineering (Civil & Structural / Electrical / Mechanical — one part as opted)",
-        "subjectId": null,
-        "questions": 100,
-        "marks": 100,
-        "minutes": null
-      }
-    ],
-    "sourceUrls": [
-      "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_je_2026.pdf"
-    ],
-    "sourceNote": "SSC JE 2026 notice (uploaded 02.09.2026), para 13. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 13.1 / 13.10; Paper-I negative 0.25): figures match.",
-    "caveats": "Engineering section maps to je_civil / je_electrical / je_mechanical depending on the opted part (subjectId null because it varies). Notice also lists Parts D-G (IMD SA, Telecom). Paper-I qualifying; no sectional timer stated. Scribe: 160 min.",
-    "sourceTitle": "SSC Junior Engineer Examination 2026 notice",
-    "examYear": "2026",
-    "verifiedOn": "2026-12-04",
-    "patternVersion": 1
   },
   {
     "examId": "ssc_steno",
@@ -866,20 +1022,72 @@
       }
     ],
     "sourceUrls": [
-      "https://www.ibps.in/wp-content/uploads/Detailed-Notification_CRP-PO-XV.pdf",
+      "https://www.ibps.in/wp-content/uploads/Detailed-Notification_CRP-PO-XVI_Final_V1_30.06.2026.pdf",
+      "https://www.ibps.in/wp-content/uploads/Detailed-Notification_CRP-PO-XV.pdf"
+    ],
+    "sourceNote": "CRP PO/MT-XVI notification (ibps.in, 01 Jul 2026), Section D(a): English 30 Q/30 marks/20 min, Quantitative Aptitude 35/30/20, Reasoning Ability 35/40/20; 100 Q, 100 marks, 60 min, separately timed. Penalty (Section E, Prelims and Main): one fourth or 0.25 of the marks assigned to that question. Same as CRP PO/MT-XV.",
+    "caveats": "",
+    "negativeVerified": true,
+    "verifiedOn": "2026-12-08",
+    "patternVersion": 2,
+    "examYear": "2026-27 (CRP PO/MT-XVI)",
+    "sourceTitle": "IBPS CRP PO/MT-XVI Detailed Notification"
+  },
+  {
+    "examId": "ibps_po",
+    "name": "IBPS PO/MT-XVI Main (objective)",
+    "stage": "Mains",
+    "verified": true,
+    "negativeVerified": true,
+    "durationMinutes": 160,
+    "totalQuestions": 170,
+    "totalMarks": 200,
+    "marksPerQuestion": null,
+    "negativeMarks": 0.25,
+    "sectionalTiming": true,
+    "sections": [
+      {
+        "name": "Reasoning",
+        "subjectId": "reasoning",
+        "questions": 40,
+        "marks": 60,
+        "minutes": 45
+      },
+      {
+        "name": "General/ Economy/ Banking Awareness / Digital/ Financial Awareness",
+        "subjectId": "banking_awareness",
+        "questions": 50,
+        "marks": 60,
+        "minutes": 35
+      },
+      {
+        "name": "English Language",
+        "subjectId": "english",
+        "questions": 40,
+        "marks": 20,
+        "minutes": 35
+      },
+      {
+        "name": "Data Analysis & Interpretation",
+        "subjectId": "quant",
+        "questions": 40,
+        "marks": 60,
+        "minutes": 45
+      }
+    ],
+    "sourceUrls": [
       "https://www.ibps.in/wp-content/uploads/Detailed-Notification_CRP-PO-XVI_Final_V1_30.06.2026.pdf"
     ],
-    "sourceNote": "Read on 2026-12-04 from ibps.in (CRP PO/MT-XV), Section D p.11: English 30 Q/30 marks/20 min, Quantitative Aptitude 35/30/20, Reasoning 35/40/20; 100 Q, 100 marks, 1 hour, separately timed. One fourth or 0.25 of the marks assigned to that question will be deducted as penalty (Section E, Penalty for Wrong Answers).",
-    "caveats": "The CRP PO/MT-XVI (2026) notification also listed was not re-read on this date; figures above are from XV.",
-    "negativeVerified": true,
-    "verifiedOn": "2026-12-04",
-    "patternVersion": 2,
-    "examYear": "2025-26 (CRP PO/MT-XV)",
-    "sourceTitle": "IBPS CRP PO/MT-XV Detailed Notification"
+    "sourceNote": "CRP PO/MT-XVI notification, Section D(b) Main Examination: Reasoning 40 Q/60 marks/45 min, General/Economy/Banking Awareness 50/60/35, English 40/20/35, Data Analysis & Interpretation 40/60/45; total 170 Q, 200 marks, 160 min, separately timed (\"NOT BY SEQUENCE\"). Penalty (Section E, Prelims and Main): one fourth or 0.25 of the marks assigned to that question.",
+    "caveats": "Descriptive Paper (Essay and Comprehension, 2 questions, 25 marks, 30 min, English) is not objective and is not part of the mock. The awareness test draws from Banking Awareness here (one subject per section). Tests are \"not by sequence\" in the real exam.",
+    "sourceTitle": "IBPS CRP PO/MT-XVI Detailed Notification",
+    "examYear": "2026-27 (CRP PO/MT-XVI)",
+    "verifiedOn": "2026-12-08",
+    "patternVersion": 1
   },
   {
     "examId": "ibps_clerk",
-    "name": "IBPS CSA-XV Preliminary",
+    "name": "IBPS CSA-XVI Preliminary",
     "stage": "Prelims",
     "verified": true,
     "durationMinutes": 60,
@@ -912,15 +1120,68 @@
       }
     ],
     "sourceUrls": [
+      "https://www.ibps.in/wp-content/uploads/Notification_CRP_CSA_XVI-Final.pdf",
       "https://www.ibps.in/wp-content/uploads/DetailedNotification_CRP_CSA_XV_Final_for_Website_12.9.2025.pdf"
     ],
-    "sourceNote": "Read on 2026-12-04 from ibps.in, Section D p.13: English 30/30/20 min, Numerical Ability 35/35/20, Reasoning 35/35/20; 100 Q, 100 marks, 60 min, separately timed. One fourth or 0.25 of the marks assigned to that question will be deducted as penalty (Section E, Penalty for Wrong Answers).",
-    "caveats": "",
+    "sourceNote": "CRP CSA-XVI notification (ibps.in, 01 Aug 2026), Section D.I(a): English 30 Q/30 marks/20 min, Numerical Ability 35/35/20, Reasoning Ability 35/35/20; 100 Q, 100 marks, 60 min, separately timed. Penalty (Section E, Prelims and Main): one fourth or 0.25 of the marks assigned to that question. Same as CSA-XV.",
+    "caveats": "A corrigendum dated 29.09.2026 exists (vacancies); it was not checked for scheme changes.",
     "negativeVerified": true,
-    "verifiedOn": "2026-12-04",
+    "verifiedOn": "2026-12-08",
     "patternVersion": 2,
-    "examYear": "2026-27 (CRP CSA-XV)",
-    "sourceTitle": "IBPS CRP CSA-XV Detailed Notification"
+    "examYear": "2027-28 (CRP CSA-XVI)",
+    "sourceTitle": "IBPS CRP CSA-XVI Notification"
+  },
+  {
+    "examId": "ibps_clerk",
+    "name": "IBPS CSA-XVI Main",
+    "stage": "Mains",
+    "verified": true,
+    "negativeVerified": true,
+    "durationMinutes": 125,
+    "totalQuestions": 160,
+    "totalMarks": 200,
+    "marksPerQuestion": null,
+    "negativeMarks": 0.25,
+    "sectionalTiming": true,
+    "sections": [
+      {
+        "name": "General/ Financial Awareness",
+        "subjectId": "banking_awareness",
+        "questions": 40,
+        "marks": 50,
+        "minutes": 20
+      },
+      {
+        "name": "General English",
+        "subjectId": "english",
+        "questions": 40,
+        "marks": 40,
+        "minutes": 35
+      },
+      {
+        "name": "Reasoning Ability",
+        "subjectId": "reasoning",
+        "questions": 40,
+        "marks": 60,
+        "minutes": 35
+      },
+      {
+        "name": "Quantitative Aptitude",
+        "subjectId": "quant",
+        "questions": 40,
+        "marks": 50,
+        "minutes": 35
+      }
+    ],
+    "sourceUrls": [
+      "https://www.ibps.in/wp-content/uploads/Notification_CRP_CSA_XVI-Final.pdf"
+    ],
+    "sourceNote": "CRP CSA-XVI notification, Section D.I(b) Main Examination (Objective Test): General/Financial Awareness 40 Q/50 marks/20 min, General English 40/40/35, Reasoning Ability 40/60/35, Quantitative Aptitude 40/50/35; total 160 Q, 200 marks, 125 min, separately timed. Penalty (Section E, Prelims and Main): one fourth or 0.25 of the marks assigned to that question.",
+    "caveats": "The awareness test draws from Banking Awareness here (one subject per section). Tests are \"not by sequence\" in the real exam. A corrigendum dated 29.09.2026 exists (vacancies); not checked for scheme changes.",
+    "sourceTitle": "IBPS CRP CSA-XVI Notification",
+    "examYear": "2027-28 (CRP CSA-XVI)",
+    "verifiedOn": "2026-12-08",
+    "patternVersion": 1
   },
   {
     "examId": "ibps_rrb_po",
@@ -950,15 +1211,134 @@
       }
     ],
     "sourceUrls": [
+      "https://www.ibps.in/wp-content/uploads/CRP-RRBs-XV-notification_Revised.pdf",
       "https://www.ibps.in/wp-content/uploads/CRP-RRBs-XIV_Final_AD-19.9.25.pdf"
     ],
-    "sourceNote": "Read on 2026-12-04 from ibps.in, Section D p.15: Reasoning 40 Q/40 marks/25 min, Quantitative Aptitude 40/40/20 min; 80 Q, 80 marks, 45 min. One fourth or 0.25 of the marks assigned to that question will be deducted as penalty (Section E, Penalty for Wrong Answers).",
-    "caveats": "",
+    "sourceNote": "CRP RRBs-XV notification (ibps.in, 01 Sep 2026), Structure of Examination, Officer Scale-I Preliminary: Reasoning 40 Q/40 marks/25 min, Quantitative Aptitude 40/40/20; 80 Q, 80 marks, 45 min. Penalty (Section E, all exams): one fourth or 0.25 of the marks assigned to that question. Same as RRBs-XIV.",
+    "caveats": "Corrigenda dated 09/15/21/25 Sep 2026 exist (vacancies); not checked for scheme changes.",
     "negativeVerified": true,
-    "verifiedOn": "2026-12-04",
+    "verifiedOn": "2026-12-08",
     "patternVersion": 2,
-    "examYear": "2025-26 (CRP RRBs-XIV)",
-    "sourceTitle": "IBPS CRP RRBs-XIV Detailed Notification"
+    "examYear": "2026-27 (CRP RRBs-XV)",
+    "sourceTitle": "IBPS CRP RRBs-XV Notification"
+  },
+  {
+    "examId": "ibps_rrb_po",
+    "name": "IBPS RRBs-XV Officer Scale-I Main (English Language)",
+    "stage": "Mains",
+    "verified": true,
+    "negativeVerified": true,
+    "durationMinutes": 120,
+    "totalQuestions": 200,
+    "totalMarks": 200,
+    "marksPerQuestion": null,
+    "negativeMarks": 0.25,
+    "sectionalTiming": true,
+    "sections": [
+      {
+        "name": "Reasoning",
+        "subjectId": "reasoning",
+        "questions": 40,
+        "marks": 50,
+        "minutes": 30
+      },
+      {
+        "name": "Computer Knowledge",
+        "subjectId": "computer",
+        "questions": 40,
+        "marks": 20,
+        "minutes": 15
+      },
+      {
+        "name": "General Awareness",
+        "subjectId": "general_awareness",
+        "questions": 40,
+        "marks": 40,
+        "minutes": 15
+      },
+      {
+        "name": "English Language",
+        "subjectId": "english",
+        "questions": 40,
+        "marks": 40,
+        "minutes": 30
+      },
+      {
+        "name": "Quantitative Aptitude",
+        "subjectId": "quant",
+        "questions": 40,
+        "marks": 50,
+        "minutes": 30
+      }
+    ],
+    "sourceUrls": [
+      "https://www.ibps.in/wp-content/uploads/CRP-RRBs-XV-notification_Revised.pdf"
+    ],
+    "sourceNote": "CRP RRBs-XV notification, Main Examination (objective), Officer Scale-I: Reasoning 40 Q/50 marks/30 min, Computer Knowledge 40/20/15, General Awareness 40/40/15, English Language (4a) or Hindi Language (4b) 40/40/30, Quantitative Aptitude 40/50/30; total 200 Q, 200 marks, 120 min. \"Candidates can opt either 4 a or 4 b.\" Penalty (Section E, all exams): one fourth or 0.25 of the marks assigned to that question.",
+    "caveats": "This stage uses the English Language option (4a). A separate \"Mains (Hindi Language)\" stage covers option 4b.",
+    "sourceTitle": "IBPS CRP RRBs-XV Notification",
+    "examYear": "2026-27 (CRP RRBs-XV)",
+    "verifiedOn": "2026-12-08",
+    "patternVersion": 1
+  },
+  {
+    "examId": "ibps_rrb_po",
+    "name": "IBPS RRBs-XV Officer Scale-I Main (Hindi Language)",
+    "stage": "Mains (Hindi Language)",
+    "verified": true,
+    "negativeVerified": true,
+    "durationMinutes": 120,
+    "totalQuestions": 200,
+    "totalMarks": 200,
+    "marksPerQuestion": null,
+    "negativeMarks": 0.25,
+    "sectionalTiming": true,
+    "sections": [
+      {
+        "name": "Reasoning",
+        "subjectId": "reasoning",
+        "questions": 40,
+        "marks": 50,
+        "minutes": 30
+      },
+      {
+        "name": "Computer Knowledge",
+        "subjectId": "computer",
+        "questions": 40,
+        "marks": 20,
+        "minutes": 15
+      },
+      {
+        "name": "General Awareness",
+        "subjectId": "general_awareness",
+        "questions": 40,
+        "marks": 40,
+        "minutes": 15
+      },
+      {
+        "name": "Hindi Language",
+        "subjectId": "hindi",
+        "questions": 40,
+        "marks": 40,
+        "minutes": 30
+      },
+      {
+        "name": "Quantitative Aptitude",
+        "subjectId": "quant",
+        "questions": 40,
+        "marks": 50,
+        "minutes": 30
+      }
+    ],
+    "sourceUrls": [
+      "https://www.ibps.in/wp-content/uploads/CRP-RRBs-XV-notification_Revised.pdf"
+    ],
+    "sourceNote": "CRP RRBs-XV notification, Main Examination (objective), Officer Scale-I: Reasoning 40 Q/50 marks/30 min, Computer Knowledge 40/20/15, General Awareness 40/40/15, English Language (4a) or Hindi Language (4b) 40/40/30, Quantitative Aptitude 40/50/30; total 200 Q, 200 marks, 120 min. \"Candidates can opt either 4 a or 4 b.\" Penalty (Section E, all exams): one fourth or 0.25 of the marks assigned to that question.",
+    "caveats": "This stage uses the Hindi Language option (4b).",
+    "sourceTitle": "IBPS CRP RRBs-XV Notification",
+    "examYear": "2026-27 (CRP RRBs-XV)",
+    "verifiedOn": "2026-12-08",
+    "patternVersion": 1
   },
   {
     "examId": "ibps_rrb_clerk",
@@ -988,15 +1368,134 @@
       }
     ],
     "sourceUrls": [
+      "https://www.ibps.in/wp-content/uploads/CRP-RRBs-XV-notification_Revised.pdf",
       "https://www.ibps.in/wp-content/uploads/CRP-RRBs-XIV_Final_AD-19.9.25.pdf"
     ],
-    "sourceNote": "Read on 2026-12-04 from ibps.in, Section D p.15: Reasoning 40 Q/40 marks/25 min, Numerical Ability 40/40/20 min; 80 Q, 80 marks, 45 min. One fourth or 0.25 of the marks assigned to that question will be deducted as penalty (Section E, Penalty for Wrong Answers).",
-    "caveats": "",
+    "sourceNote": "CRP RRBs-XV notification (ibps.in, 01 Sep 2026), Structure of Examination, Office Assistants (Multipurpose) Preliminary: Reasoning 40 Q/40 marks/25 min, Numerical Ability 40/40/20; 80 Q, 80 marks, 45 min. Penalty (Section E, all exams): one fourth or 0.25 of the marks assigned to that question. Same as RRBs-XIV.",
+    "caveats": "Corrigenda dated 09/15/21/25 Sep 2026 exist (vacancies); not checked for scheme changes.",
     "negativeVerified": true,
-    "verifiedOn": "2026-12-04",
+    "verifiedOn": "2026-12-08",
     "patternVersion": 2,
-    "examYear": "2025-26 (CRP RRBs-XIV)",
-    "sourceTitle": "IBPS CRP RRBs-XIV Detailed Notification"
+    "examYear": "2026-27 (CRP RRBs-XV)",
+    "sourceTitle": "IBPS CRP RRBs-XV Notification"
+  },
+  {
+    "examId": "ibps_rrb_clerk",
+    "name": "IBPS RRBs-XV Office Assistants (Multipurpose) Main (English Language)",
+    "stage": "Mains",
+    "verified": true,
+    "negativeVerified": true,
+    "durationMinutes": 120,
+    "totalQuestions": 200,
+    "totalMarks": 200,
+    "marksPerQuestion": null,
+    "negativeMarks": 0.25,
+    "sectionalTiming": true,
+    "sections": [
+      {
+        "name": "Reasoning",
+        "subjectId": "reasoning",
+        "questions": 40,
+        "marks": 50,
+        "minutes": 30
+      },
+      {
+        "name": "Computer Knowledge",
+        "subjectId": "computer",
+        "questions": 40,
+        "marks": 20,
+        "minutes": 15
+      },
+      {
+        "name": "General Awareness",
+        "subjectId": "general_awareness",
+        "questions": 40,
+        "marks": 40,
+        "minutes": 15
+      },
+      {
+        "name": "English Language",
+        "subjectId": "english",
+        "questions": 40,
+        "marks": 40,
+        "minutes": 30
+      },
+      {
+        "name": "Numerical Ability",
+        "subjectId": "quant",
+        "questions": 40,
+        "marks": 50,
+        "minutes": 30
+      }
+    ],
+    "sourceUrls": [
+      "https://www.ibps.in/wp-content/uploads/CRP-RRBs-XV-notification_Revised.pdf"
+    ],
+    "sourceNote": "CRP RRBs-XV notification, Main Examination (objective), Office Assistants (Multipurpose): Reasoning 40 Q/50 marks/30 min, Computer Knowledge 40/20/15, General Awareness 40/40/15, English Language (4a) or Hindi Language (4b) 40/40/30, Numerical Ability 40/50/30; total 200 Q, 200 marks, 120 min. \"Candidates can opt either 4 a or 4 b.\" Penalty (Section E, all exams): one fourth or 0.25 of the marks assigned to that question.",
+    "caveats": "This stage uses the English Language option (4a). A separate \"Mains (Hindi Language)\" stage covers option 4b.",
+    "sourceTitle": "IBPS CRP RRBs-XV Notification",
+    "examYear": "2026-27 (CRP RRBs-XV)",
+    "verifiedOn": "2026-12-08",
+    "patternVersion": 1
+  },
+  {
+    "examId": "ibps_rrb_clerk",
+    "name": "IBPS RRBs-XV Office Assistants (Multipurpose) Main (Hindi Language)",
+    "stage": "Mains (Hindi Language)",
+    "verified": true,
+    "negativeVerified": true,
+    "durationMinutes": 120,
+    "totalQuestions": 200,
+    "totalMarks": 200,
+    "marksPerQuestion": null,
+    "negativeMarks": 0.25,
+    "sectionalTiming": true,
+    "sections": [
+      {
+        "name": "Reasoning",
+        "subjectId": "reasoning",
+        "questions": 40,
+        "marks": 50,
+        "minutes": 30
+      },
+      {
+        "name": "Computer Knowledge",
+        "subjectId": "computer",
+        "questions": 40,
+        "marks": 20,
+        "minutes": 15
+      },
+      {
+        "name": "General Awareness",
+        "subjectId": "general_awareness",
+        "questions": 40,
+        "marks": 40,
+        "minutes": 15
+      },
+      {
+        "name": "Hindi Language",
+        "subjectId": "hindi",
+        "questions": 40,
+        "marks": 40,
+        "minutes": 30
+      },
+      {
+        "name": "Numerical Ability",
+        "subjectId": "quant",
+        "questions": 40,
+        "marks": 50,
+        "minutes": 30
+      }
+    ],
+    "sourceUrls": [
+      "https://www.ibps.in/wp-content/uploads/CRP-RRBs-XV-notification_Revised.pdf"
+    ],
+    "sourceNote": "CRP RRBs-XV notification, Main Examination (objective), Office Assistants (Multipurpose): Reasoning 40 Q/50 marks/30 min, Computer Knowledge 40/20/15, General Awareness 40/40/15, English Language (4a) or Hindi Language (4b) 40/40/30, Numerical Ability 40/50/30; total 200 Q, 200 marks, 120 min. \"Candidates can opt either 4 a or 4 b.\" Penalty (Section E, all exams): one fourth or 0.25 of the marks assigned to that question.",
+    "caveats": "This stage uses the Hindi Language option (4b).",
+    "sourceTitle": "IBPS CRP RRBs-XV Notification",
+    "examYear": "2026-27 (CRP RRBs-XV)",
+    "verifiedOn": "2026-12-08",
+    "patternVersion": 1
   },
   {
     "examId": "ibps_so_it",
@@ -1184,5 +1683,137 @@
     "patternVersion": 2,
     "examYear": "2026-27 (CRPD/CR/2026-27/17)",
     "sourceTitle": "SBI Junior Associates Detailed Advertisement CRPD/CR/2026-27/17"
+  },
+  {
+    "examId": "ssc_je",
+    "name": "SSC JE 2026 Paper-I (Civil)",
+    "stage": "Paper-I (Civil)",
+    "verified": true,
+    "durationMinutes": 120,
+    "totalQuestions": 200,
+    "totalMarks": 200,
+    "marksPerQuestion": 1,
+    "negativeMarks": 0.25,
+    "sectionalTiming": false,
+    "sections": [
+      {
+        "name": "General Intelligence and Reasoning",
+        "subjectId": "reasoning",
+        "questions": 50,
+        "marks": 50,
+        "minutes": null
+      },
+      {
+        "name": "General Awareness",
+        "subjectId": "general_awareness",
+        "questions": 50,
+        "marks": 50,
+        "minutes": null
+      },
+      {
+        "name": "General Engineering (Civil)",
+        "subjectId": "je_civil",
+        "questions": 100,
+        "marks": 100,
+        "minutes": null
+      }
+    ],
+    "sourceUrls": [
+      "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_je_2026.pdf"
+    ],
+    "sourceNote": "SSC JE 2026 notice (uploaded 02.09.2026), para 13. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 13.1 / 13.10; Paper-I negative 0.25): figures match.",
+    "caveats": "Part opted: Civil. Notice also lists Parts D-G (IMD SA, Telecom). Paper-I qualifying; no sectional timer stated. Scribe: 160 min.",
+    "sourceTitle": "SSC Junior Engineer Examination 2026 notice",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 1
+  },
+  {
+    "examId": "ssc_je",
+    "name": "SSC JE 2026 Paper-I (Electrical)",
+    "stage": "Paper-I (Electrical)",
+    "verified": true,
+    "durationMinutes": 120,
+    "totalQuestions": 200,
+    "totalMarks": 200,
+    "marksPerQuestion": 1,
+    "negativeMarks": 0.25,
+    "sectionalTiming": false,
+    "sections": [
+      {
+        "name": "General Intelligence and Reasoning",
+        "subjectId": "reasoning",
+        "questions": 50,
+        "marks": 50,
+        "minutes": null
+      },
+      {
+        "name": "General Awareness",
+        "subjectId": "general_awareness",
+        "questions": 50,
+        "marks": 50,
+        "minutes": null
+      },
+      {
+        "name": "General Engineering (Electrical)",
+        "subjectId": "je_electrical",
+        "questions": 100,
+        "marks": 100,
+        "minutes": null
+      }
+    ],
+    "sourceUrls": [
+      "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_je_2026.pdf"
+    ],
+    "sourceNote": "SSC JE 2026 notice (uploaded 02.09.2026), para 13. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 13.1 / 13.10; Paper-I negative 0.25): figures match.",
+    "caveats": "Part opted: Electrical. Notice also lists Parts D-G (IMD SA, Telecom). Paper-I qualifying; no sectional timer stated. Scribe: 160 min.",
+    "sourceTitle": "SSC Junior Engineer Examination 2026 notice",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 1
+  },
+  {
+    "examId": "ssc_je",
+    "name": "SSC JE 2026 Paper-I (Mechanical)",
+    "stage": "Paper-I (Mechanical)",
+    "verified": true,
+    "durationMinutes": 120,
+    "totalQuestions": 200,
+    "totalMarks": 200,
+    "marksPerQuestion": 1,
+    "negativeMarks": 0.25,
+    "sectionalTiming": false,
+    "sections": [
+      {
+        "name": "General Intelligence and Reasoning",
+        "subjectId": "reasoning",
+        "questions": 50,
+        "marks": 50,
+        "minutes": null
+      },
+      {
+        "name": "General Awareness",
+        "subjectId": "general_awareness",
+        "questions": 50,
+        "marks": 50,
+        "minutes": null
+      },
+      {
+        "name": "General Engineering (Mechanical)",
+        "subjectId": "je_mechanical",
+        "questions": 100,
+        "marks": 100,
+        "minutes": null
+      }
+    ],
+    "sourceUrls": [
+      "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_je_2026.pdf"
+    ],
+    "sourceNote": "SSC JE 2026 notice (uploaded 02.09.2026), para 13. Re-checked on 2026-12-04 against the official ssc.gov.in PDF (para 13.1 / 13.10; Paper-I negative 0.25): figures match.",
+    "caveats": "Part opted: Mechanical. Notice also lists Parts D-G (IMD SA, Telecom). Paper-I qualifying; no sectional timer stated. Scribe: 160 min.",
+    "sourceTitle": "SSC Junior Engineer Examination 2026 notice",
+    "examYear": "2026",
+    "verifiedOn": "2026-12-04",
+    "patternVersion": 1
   }
 ]

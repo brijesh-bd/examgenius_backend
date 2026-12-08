@@ -31,6 +31,11 @@ export class NotesStore {
     return this.notes.findOne({ _id: id, userId });
   }
 
+  /** Records that the student opened this note (Home "Recent activity"). */
+  async markOpened(userId, id, now = new Date()) {
+    await this.notes.updateOne({ _id: id, userId }, { $set: { lastOpenedAt: now } });
+  }
+
   /** Saves a generated note. A retried request (same requestKey) returns the saved one. */
   async create({ userId, requestKey = null, exam, subject, topic, parentTopic = null, unitName = null, language, level, sections, content, model, extra = {} }) {
     const now = new Date();

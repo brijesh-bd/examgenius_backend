@@ -67,6 +67,8 @@ function build(entry, exam) {
     verified: Boolean(entry.verified),
     available: problems.length === 0,
     unavailableReason: [...new Set(problems)][0] ?? null,
+    // Every reason it cannot start yet (admin: what to fix), in check order.
+    problems: [...new Set(problems)],
     source: {
       urls: entry.sourceUrls ?? [],
       title: entry.sourceTitle ?? null,

@@ -27,6 +27,7 @@ import { syllabusScope } from './services/outlineGenerator.js';
 import { TopicSummaryStore } from './services/topicSummary.js';
 import { registerNotesStream } from './services/notesStream.js';
 import { registerMockRoutes } from './services/mockTests.js';
+import { recentActivity, topicStatus } from './services/recentActivity.js';
 import { effectiveAnswers, mockClock, serverTimeTaken } from './services/mockSession.js';
 import { registerRevisionRoutes } from './services/revisionRoutes.js';
 import { registerCurrentAffairsRoutes } from './services/currentAffairs.js';
@@ -861,6 +862,7 @@ export function createApp({
       lang: language,
       topicIds: usedTopics.map((t) => t.id),
       subjectIds: [...new Map(usedTopics.map((t) => [t.subjectName, t.subjectId])).values()],
+      target: practiceTargetOf(body, scope, topicIds),
       // Every stored question here was seen before: repeating, mistakes first.
       practiceAgain: repeats > 0 ? { repeats, unseen: questions.length - repeats } : null,
       questions: questions.map((q) => ({
@@ -960,6 +962,55 @@ export function createApp({
   });
 
   const LangQuery = z.object({ lang: z.enum(['en', 'hi']).optional() });
+
+  // Answers so far of an unsubmitted practice set: resume on another visit /
+  // device and the "stopped at 6/10" line of Home → Recent activity.
+  api.put('/practice/sessions/:sessionId/progress', requireAuth, async (req, res) => {
+    const body = z.object({
+      answers: z.record(z.string().max(100), z.number().int().min(0).max(9)),
+      current: z.number().int().min(0).max(500).optional(),
+    }).parse(req.body);
+    if (!(await practice.savePracticeProgress(req.user._id, req.params.sessionId, body))) {
+      throw httpError(409, 'This practice set is closed or was not found', 'PRACTICE_CLOSED');
+    }
+    res.status(204).end();
+  });
+
+  // Exam page: notes / revision / practice / test status of every topic of ONE
+  // subject for this student (one call per subject). chapterOf maps each tree
+  // node to the chapter topic that Quick Revision and chapter tests use.
+  api.get('/me/topic-status', requireAuth, async (req, res) => {
+    const q = z.object({ examId: z.string().max(60), subjectId: SubjectParam }).parse(req.query);
+    const exam = findExam(q.examId);
+    if (!exam) throw httpError(404, 'Unknown exam');
+    const subject = (getSyllabus(exam.id)?.subjects ?? []).find((s) => s.id === q.subjectId);
+    if (!subject) throw httpError(404, 'Unknown subject for this exam');
+    const tree = syllabusFor(exam.id, subject.id);
+    const chapterOf = {};
+    if (tree) {
+      for (const id of tree.nodes.keys()) {
+        if (!tree.isApplicable(exam.id, id)) continue;
+        const chapter = tree.pathOf(id)[0]?.nodeId;
+        const topic = chapter ? tree.practiceTopic(exam.id, chapter)?.id : null;
+        if (topic) chapterOf[id] = topic;
+      }
+    }
+    const ids = [...new Set([...subject.topics.map((t) => t.id), ...Object.keys(chapterOf)])];
+    const statuses = await topicStatus(
+      { sessions: practice.sessions, results: practice.results, studyNotes: notes?.notes, revisionProgress: revisionStore?.progress },
+      req.user._id, exam.id, ids,
+    );
+    res.json({ examId: exam.id, subjectId: subject.id, chapterOf, statuses });
+  });
+
+  // Home → Recent activity: latest 4 notes / practice / mock / revision, newest first.
+  api.get('/me/recent-activity', requireAuth, async (req, res) => {
+    const items = await recentActivity(
+      { sessions: practice.sessions, results: practice.results, studyNotes: notes?.notes, revisionProgress: revisionStore?.progress },
+      req.user._id,
+    );
+    res.json({ items });
+  });
 
   // The same test in another language: same question ids and order, so the
   // app keeps answers, marks and time. Questions that exist in one language
@@ -1532,6 +1583,7 @@ export function createApp({
   api.get('/notes/:id', requireAuth, async (req, res) => {
     const note = await notes.find(req.user._id, req.params.id);
     if (!note) throw httpError(404, 'Note not found');
+    await notes.markOpened(req.user._id, note._id);
     res.json(toPublicNote(note));
   });
 
@@ -2424,4 +2476,15 @@ export function splitCount(n, dist) {
     left--;
   }
   return levels.map((l, i) => [l, out[i]]);
+}
+
+/** What a practice set was made for (one syllabus node or one topic), for links back to it; null for quick / mixed sets. */
+function practiceTargetOf(body, scope, topicIds) {
+  const nodeId = body.selectedNodeIds?.length === 1 ? body.selectedNodeIds[0] : null;
+  if (scope && nodeId) {
+    const node = scope.tree.getNode(nodeId);
+    return { scope: 'node', id: nodeId, subjectId: scope.tree.subjectId, name: node?.titleEn ?? null, nameHi: node?.titleHi ?? null };
+  }
+  if (body.mode === 'topics' && topicIds.length === 1) return { scope: 'topic', id: topicIds[0], subjectId: null, name: null, nameHi: null };
+  return null;
 }

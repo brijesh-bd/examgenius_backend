@@ -16,7 +16,7 @@ import { SectionCache } from '../src/services/sectionCache.js';
 import { SectionJobs } from '../src/services/sectionJobs.js';
 import { NotesQuota } from '../src/services/notesQuota.js';
 import { SampleQuestionGenerator } from '../src/services/questionGenerator.js';
-import { getSyllabus, findExam } from '../src/services/examService.js';
+import { getSyllabus, findExam, listCategories } from '../src/services/examService.js';
 import { levelPlan } from '../src/services/mockTests.js';
 import { mockPatterns } from '../src/data/examPatterns.js';
 
@@ -137,14 +137,36 @@ test('quality checks: structure, answer key, language; pending unless validated'
   assert.equal(await db.questionBank.countDocuments({ topicId: topic }), before);
 });
 
-test('patterns: verified SSC CGL is usable; unverified railway and unmapped SSC JE are not', () => {
+test('patterns: verified SSC CGL is usable; unverified railway is not; SSC JE has one stage per engineering part', () => {
   const [p] = mockPatterns(cgl);
   assert.equal(p.available, true);
   assert.equal(p.totalQuestions, 100);
   assert.equal(p.durationMinutes, 60);
   assert.ok(p.sections.every((s) => s.marksPerQuestion === 2 && s.negativePerQuestion === 0.5));
   assert.equal(mockPatterns(findExam('rrb_ntpc'))[0].unavailableReason, 'NOT_VERIFIED');
-  assert.equal(mockPatterns(findExam('ssc_je'))[0].unavailableReason, 'UNMAPPED_SECTION');
+  // SSC JE: the engineering part follows the part opted → one stage per part, each mapped to its subject.
+  const je = mockPatterns(findExam('ssc_je'));
+  assert.deepEqual(je.map((x) => x.stage), ['Paper-I (Civil)', 'Paper-I (Electrical)', 'Paper-I (Mechanical)']);
+  assert.deepEqual(je.map((x) => x.sections[2].subjectId), ['je_civil', 'je_electrical', 'je_mechanical']);
+  assert.ok(je.every((x) => x.available));
+  // New objective stages read from the official notices on 2026-12-08 (MCQ parts only).
+  const stage = (id, s) => mockPatterns(findExam(id)).find((x) => x.stage === s);
+  assert.deepEqual(
+    [stage('ssc_cgl', 'Tier-II Paper-I'), stage('ssc_chsl', 'Tier-II')].map((x) => [x.available, x.totalQuestions, x.totalMarks, x.durationMinutes, x.sectionalTiming]),
+    [[true, 150, 450, 135, true], [true, 135, 405, 135, true]],
+  );
+  assert.ok(stage('ssc_cgl', 'Tier-II Paper-I').sections.every((s) => s.marksPerQuestion === 3 && s.negativePerQuestion === 1));
+  assert.deepEqual([stage('ibps_po', 'Mains'), stage('ibps_clerk', 'Mains')].map((x) => [x.totalQuestions, x.totalMarks, x.durationMinutes]), [[170, 200, 160], [160, 200, 125]]);
+  for (const id of ['ibps_rrb_po', 'ibps_rrb_clerk']) {
+    assert.equal(stage(id, 'Mains').sections[3].subjectId, 'english');
+    assert.equal(stage(id, 'Mains (Hindi Language)').sections[3].subjectId, 'hindi');
+  }
+  // RRB NTPC CBT-2: stage listed, figures not yet read from an official CEN → not ready.
+  assert.deepEqual(stage('rrb_ntpc', 'CBT-2').problems, ['NOT_VERIFIED', 'NO_SECTIONS']);
+  // Only RRB Technician Gr-I Signal still has sections without a syllabus subject (no such subject yet).
+  for (const c of listCategories()) for (const e of c.exams) {
+    for (const p of mockPatterns(e)) assert.ok(!p.problems.includes('UNMAPPED_SECTION') || e.id === 'rrb_tech_gr1_signal', `${e.id} ${p.stage}`);
+  }
   // IBPS/SBI: penalty clause read from the official notifications on 2026-12-04
   // (negativeVerified) → enabled, with the penalty as a quarter of each question's marks.
   for (const id of ['ibps_po', 'ibps_clerk', 'ibps_rrb_po', 'ibps_rrb_clerk', 'ibps_so_it', 'sbi_po', 'sbi_clerk']) {

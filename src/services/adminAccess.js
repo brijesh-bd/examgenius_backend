@@ -156,7 +156,7 @@ export function registerAdminRoutes(api, { requireAuth, httpError, db, adminIds 
     res.json({
       items: allExams().flatMap((e) => {
         const ps = mockPatterns(e);
-        if (!ps.length) return [{ examId: e.id, examName: e.name, categoryId: e.categoryId, stage: null, verified: false, available: false, unavailableReason: 'NO_PATTERN' }];
+        if (!ps.length) return [{ examId: e.id, examName: e.name, categoryId: e.categoryId, stage: null, verified: false, available: false, unavailableReason: 'NO_PATTERN', problems: ['NO_PATTERN'], unmappedSections: [], caveats: '' }];
         return ps.map((p) => ({
           examId: e.id, examName: e.name, categoryId: e.categoryId, patternId: p.id, stage: p.stage,
           totalQuestions: p.totalQuestions, totalMarks: p.totalMarks, durationMinutes: p.durationMinutes,
@@ -164,6 +164,8 @@ export function registerAdminRoutes(api, { requireAuth, httpError, db, adminIds 
           // Read-only section structure for the admin Exam Patterns screen (additive).
           sectionDetails: p.sections.map((s) => ({ name: s.name, subjectName: s.subjectName, questions: s.questions, marksPerQuestion: s.marksPerQuestion, negativePerQuestion: s.negativePerQuestion, minutes: s.minutes })),
           verified: p.verified, available: p.available, unavailableReason: p.unavailableReason,
+          // Admin "Not ready": every problem, the sections without a syllabus subject, and the research caveats.
+          problems: p.problems, unmappedSections: p.sections.filter((s) => !s.subjectId).map((s) => s.name), caveats: p.source.caveats,
           verifiedOn: p.source.verifiedOn, examYear: p.source.examYear, sourceUrls: p.source.urls,
         }));
       }),

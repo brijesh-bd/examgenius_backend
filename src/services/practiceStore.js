@@ -20,7 +20,7 @@ export class PracticeStore {
 
   // ── Sessions ──────────────────────────────────────────────────────────────
 
-  async createSession({ userId, exam, subjects, topics, difficulty, requestedCount, questions, isPreview, retryOf = null, setId = null, questionSource = null, timeLimitSeconds = undefined, mock = null, learn = null, lang = null, practiceAgain = null, topicIds = null, subjectIds = null }) {
+  async createSession({ userId, exam, subjects, topics, difficulty, requestedCount, questions, isPreview, retryOf = null, setId = null, questionSource = null, timeLimitSeconds = undefined, mock = null, learn = null, lang = null, practiceAgain = null, topicIds = null, subjectIds = null, target = null }) {
     const session = {
       _id: crypto.randomUUID(),
       userId,
@@ -42,6 +42,8 @@ export class PracticeStore {
       // Ids behind `topics` / `subjects` (names shown in the test language).
       ...(topicIds ? { topicIds } : {}),
       ...(subjectIds ? { subjectIds } : {}),
+      // Practice: what was chosen ({ scope: 'topic' | 'node', id, subjectId, name, nameHi }), for links back to it.
+      ...(target ? { target } : {}),
       timeLimitSeconds:
         timeLimitSeconds !== undefined
           ? timeLimitSeconds
@@ -82,6 +84,19 @@ export class PracticeStore {
     const { matchedCount } = await this.sessions.updateOne(
       { _id: sessionId, userId, mock: { $ne: null } },
       { $set: { progress: { ...saved, savedAt: now } } },
+    );
+    return matchedCount > 0;
+  }
+
+  /**
+   * Answers so far of an unsubmitted practice set (resume + "stopped at 6/10"
+   * on Home). Mock tests use saveProgress. Returns false if not found / submitted.
+   */
+  async savePracticeProgress(userId, sessionId, { answers, current = 0 }, now = new Date()) {
+    if (await this.findResultBySession(userId, sessionId)) return false;
+    const { matchedCount } = await this.sessions.updateOne(
+      { _id: sessionId, userId, mock: null, learn: { $exists: false } },
+      { $set: { progress: { answers, current, savedAt: now } } },
     );
     return matchedCount > 0;
   }
