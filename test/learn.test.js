@@ -69,7 +69,7 @@ const start = (token, body) => call('POST', '/learn/start', { examId: 'ssc_cgl',
 /** Answers every question of a session: right ones when [right], else wrong. */
 async function answerAll(token, s, right) {
   for (const x of s.questions) {
-    const doc = await db.questionBank.findOne({ question: x.question });
+    const doc = await db.questionBank.findOne({ 'en.question': x.question });
     const pick = right ? doc.correctIndex : (doc.correctIndex + 1) % 4;
     const r = await call('POST', `/learn/${s.sessionId}/answer`, { questionId: x.id, selectedIndex: pick }, token);
     assert.equal(r.status, 200, JSON.stringify(r.body));

@@ -9,7 +9,7 @@
 import { config } from '../src/config.js';
 import { connectDb } from '../src/db.js';
 import { examSubjects } from '../src/data/syllabus.js';
-import { qualityIssues, textKey } from '../src/services/questionBank.js';
+import { langBlock, qualityIssues, sourceLangOf, textKey } from '../src/services/questionBank.js';
 
 const apply = process.argv.includes('--apply');
 const subjectOfTopic = new Map();
@@ -24,10 +24,13 @@ try {
   const seen = new Set();
   const cursor = db.questionBank.find({ status: { $exists: false } }).sort({ createdAt: 1 });
   for await (const d of cursor) {
-    const issues = qualityIssues(d, d.language);
+    // Source-language text (bilingual records keep it in a language block).
+    const lang = sourceLangOf(d);
+    const flat = { ...d, ...langBlock(d, lang) };
+    const issues = qualityIssues(flat, lang);
     if (d.validation?.status !== 'passed') issues.push('not_validated');
-    const key = textKey(d.question);
-    const dupKey = `${d.language}|${key}`;
+    const key = textKey(flat.question);
+    const dupKey = `${lang}|${key}`;
     if (seen.has(dupKey)) issues.push('near_duplicate');
     seen.add(dupKey);
     const status = issues.length ? 'pending' : 'approved';

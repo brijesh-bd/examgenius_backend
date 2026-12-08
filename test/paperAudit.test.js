@@ -10,6 +10,7 @@ import { connectDb } from '../src/db.js';
 import { UserStore } from '../src/services/userStore.js';
 import { PracticeStore } from '../src/services/practiceStore.js';
 import { QuestionBank } from '../src/services/questionBank.js';
+import { fakeTranslator } from './helpers/fakeTranslator.js';
 import { SubscriptionService } from '../src/services/subscription.js';
 import { LibraryStore } from '../src/services/libraryStore.js';
 import { NotesStore } from '../src/services/notesStore.js';
@@ -90,7 +91,7 @@ async function register() {
 }
 
 /** A second PaperBank on the same database = another server / a restarted one. */
-const another = (topUp = (...a) => (topUpImpl ? topUpImpl(...a) : [])) => new PaperBank(db, { bank, topUp, log: silent });
+const another = (topUp = (...a) => (topUpImpl ? topUpImpl(...a) : [])) => new PaperBank(db, { translator: fakeTranslator, bank, topUp, log: silent });
 
 before(async () => {
   assert.ok(pattern, 'SSC CGL needs a verified pattern');
@@ -275,7 +276,7 @@ test('an AI failure mid-job: stored questions counted, the rest of the reservati
   let j = await db.mockPaperJobs.findOne({ _id: job._id });
   assert.equal(j.status, 'queued', 'transient AI error → retried later');
   assert.equal(j.error.code, 'GENERATION_ERROR');
-  const firstCall = await db.questionBank.countDocuments({ model: 'fake', language: 'hi', question: /^पुनःप्रयास/ });
+  const firstCall = await db.questionBank.countDocuments({ model: 'fake', 'hi.question': /^पुनःप्रयास/ });
   assert.ok(firstCall > 0);
   assert.equal(j.aiQuestions, firstCall, 'questions stored before the failure are counted');
   assert.equal((await pb.aiUsedThisMonth()) - before, firstCall, 'unused reservation was given back');
@@ -286,7 +287,7 @@ test('an AI failure mid-job: stored questions counted, the rest of the reservati
   await pb.runJobs();
   j = await db.mockPaperJobs.findOne({ _id: job._id });
   const dupes = await db.questionBank.aggregate([
-    { $match: { language: 'hi' } }, { $group: { _id: '$fingerprint', n: { $sum: 1 } } }, { $match: { n: { $gt: 1 } } },
+    { $match: { 'hi.question': { $exists: true } } }, { $group: { _id: '$fingerprint', n: { $sum: 1 } } }, { $match: { n: { $gt: 1 } } },
   ]).toArray();
   assert.equal(dupes.length, 0, 'no duplicate questions in the bank');
   assert.ok(['failed', 'succeeded'].includes(j.status));
@@ -310,9 +311,9 @@ test('only published papers are listed or startable (every other status is hidde
     assert.equal(s.body.code, 'PAPER_UNAVAILABLE', id);
   }
   assert.ok(listed.includes(paper._id));
-  // Other exams and the other language never show this paper.
+  // Bilingual paper: listed in BOTH languages (same questions); never for other exams.
   const hi = await call('GET', '/mock/dashboard?examId=ssc_cgl&language=hi', undefined, stu.token);
-  assert.ok(!hi.body.patterns.flatMap((p) => p.papers.map((x) => x.id)).includes(paper._id));
+  assert.ok(hi.body.patterns.flatMap((p) => p.papers.map((x) => x.id)).includes(paper._id));
   const other = await call('GET', '/mock/dashboard?examId=rrb_ntpc&language=en', undefined, stu.token);
   assert.ok(!other.body.patterns.flatMap((p) => p.papers ?? []).some((x) => x.id === paper._id));
   const wrongExam = await call('POST', '/mock/start', { examId: 'rrb_ntpc', kind: 'full', paperId: paper._id }, stu.token);
@@ -477,17 +478,22 @@ test('unpublish / new version never change attempts or results; retake honours u
   await db.mockPapers.deleteOne({ _id: v2._id });
 });
 
-test('status changes are race-safe: parallel publish / approve succeed once', async () => {
+test('status changes are race-safe: parallel publish / approve succeed once', async (t) => {
+  // English-original pool: Hindi fixtures of earlier tests (odd options on
+  // purpose) got English versions when their papers became bilingual.
+  const hiFixtures = await db.questionBank.find({ sourceLang: 'hi', 'en.question': { $exists: true } }, { projection: { en: 1 } }).toArray();
+  await db.questionBank.updateMany({ _id: { $in: hiFixtures.map((d) => d._id) } }, { $unset: { en: '' } });
+  t.after(async () => { for (const d of hiFixtures) await db.questionBank.updateOne({ _id: d._id }, { $set: { en: d.en } }); });
   const { job } = await papers.enqueue({ patternId: pattern.id, language: 'en', count: 1 });
   await papers.runJobs();
   const id = (await db.mockPaperJobs.findOne({ _id: job._id })).produced[0];
   // This test is about races, not warnings: accept whatever the random pick produced.
   const ack = (await papers.get(id)).validation.warnings.map((w) => w.code);
   const appr = await Promise.allSettled(Array.from({ length: 4 }, () => another().approve(id, 'test', null, { acknowledgeWarnings: ack })));
-  assert.equal(appr.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(appr.filter((r) => r.status === 'fulfilled').length, 1, JSON.stringify(appr.map((r) => r.reason?.message ?? r.status)));
   const ack2 = (await papers.get(id)).validation.warnings.map((w) => w.code);
   const pub = await Promise.allSettled(Array.from({ length: 4 }, () => another().publish(id, 'test', { acknowledgeWarnings: ack2 })));
-  assert.equal(pub.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(pub.filter((r) => r.status === 'fulfilled').length, 1, JSON.stringify(pub.map((r) => r.reason?.code ?? r.status)));
   const p = await db.mockPapers.findOne({ _id: id });
   assert.equal(p.history.filter((h) => h.action === 'published').length, 1);
 });

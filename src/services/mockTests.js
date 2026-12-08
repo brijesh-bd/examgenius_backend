@@ -13,6 +13,9 @@ import { toPublicSession } from './practiceStore.js';
 import { mockClock, negativeMarksOf, ruleAnalysis } from './mockSession.js';
 import { toPublicSet } from './libraryStore.js';
 import { resolvePattern } from './paperBank.js';
+import { inLanguage, languageViolations } from './questionBank.js';
+import { subjectNameIn, topicNameIn } from './localNames.js';
+import { languageModeOf } from '../data/subjectLanguage.js';
 import { logAi, stepTimer } from './aiLog.js';
 
 export const MOCK_KINDS = ['full', 'subject', 'chapter', 'custom'];
@@ -116,14 +119,14 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
    * Picks [count] distinct questions for [topicIds]: the level plan first,
    * then any level for a mixed test that is short on one level.
    */
-  async function pickFor({ topicIds, difficulty, language, count, excludeIds, seenIds, examId = null }) {
+  async function pickFor({ topicIds, difficulty, language, count, excludeIds, seenIds, examId = null, budget = undefined }) {
     const picked = [];
     const exclude = () => [...excludeIds, ...picked.map((q) => q.bankId)];
     for (const [level, n] of levelPlan(difficulty, count)) {
-      picked.push(...(await bank.pickEligible({ topicIds, difficulty: level, language, count: n, excludeIds: exclude(), seenIds, examId })));
+      picked.push(...(await bank.pickEligible({ topicIds, difficulty: level, language, count: n, excludeIds: exclude(), seenIds, examId, budget })));
     }
     if (difficulty === 'mixed' && picked.length < count) {
-      picked.push(...(await bank.pickEligible({ topicIds, language, count: count - picked.length, excludeIds: exclude(), seenIds, examId })));
+      picked.push(...(await bank.pickEligible({ topicIds, language, count: count - picked.length, excludeIds: exclude(), seenIds, examId, budget })));
     }
     return picked;
   }
@@ -143,10 +146,12 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
     const subjectRows = await Promise.all(
       subjects.map(async (s) => ({
         id: s.id,
-        name: s.name,
+        name: subjectNameIn(q.language, s.id, s.name),
+        // Language subject: its questions stay in this language in every test.
+        languageMode: languageModeOf(s.id),
         available: await countFor(s.topics.map((t) => t.id), q.language, counts),
         chapters: await Promise.all(
-          s.topics.map(async (t) => ({ id: t.id, name: t.name, available: await countFor([t.id], q.language, counts) })),
+          s.topics.map(async (t) => ({ id: t.id, name: topicNameIn(q.language, t.id, t.name), available: await countFor([t.id], q.language, counts) })),
         ),
       })),
     );
@@ -155,7 +160,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
       ...p,
       sections: p.sections.map((sec) => {
         const subject = subjectRows.find((s) => s.id === sec.subjectId);
-        return { ...sec, available: subject?.available.total ?? 0 };
+        return { ...sec, name: subjectNameIn(q.language, sec.subjectId, sec.name), languageMode: languageModeOf(sec.subjectId), available: subject?.available.total ?? 0 };
       }),
       // Published papers (Mock Paper Bank) with this student's attempt status.
       // A pattern that became unverified hides its papers.
@@ -274,6 +279,8 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
     const subjectById = new Map(subjects.map((s) => [s.id, s]));
     const topicInfo = new Map(subjects.flatMap((s) => s.topics.map((t) => [t.id, { topic: t, subject: s }])));
     const seenIds = await timer.step('seen', () => bank.seenBy(userId));
+    // One on-demand translation budget for the whole test (15 questions / 20 s).
+    const budget = bank.budget ? bank.budget() : undefined;
     const topicsFor = (subject, ids = subject.topics.map((t) => t.id)) =>
       ids.map((id) => ({ id, name: topicInfo.get(id).topic.name, subjectName: subject.name, subjectId: subject.id }));
     let questions = [];
@@ -308,8 +315,11 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
         );
       }
       patternId = paper.patternId;
-      body.language = paper.language;
-      questions = paper.questions.map(({ aiGenerated: _a, ...q }) => q);
+      // Bilingual paper: the SAME questions in the student's language (scores
+      // comparable). An older single-language paper keeps its own language.
+      const langs = paper.languages ?? [paper.language];
+      if (!langs.includes(body.language)) body.language = paper.language;
+      questions = paper.questions.map(({ aiGenerated: _a, ...q }) => inLanguage(q, body.language));
       timeLimitSeconds = paper.durationMinutes * 60;
       sections = paper.sections.map((s) => ({ name: s.name, subjectId: s.subjectId, questions: s.questions, minutes: s.minutes, marksPerQuestion: s.marksPerQuestion, negativePerQuestion: s.negativePerQuestion }));
       fullMeta = {
@@ -373,6 +383,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
           excludeIds,
           seenIds,
           examId: exam.id,
+          budget,
         });
       const pickedPerSection = await timer.step('pick', async () => {
         if (distinct) return Promise.all(pattern.sections.map((sec) => pickSection(sec, [])));
@@ -457,7 +468,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
       let remaining = target;
       for (const [i, [sid, ids]] of groups.entries()) {
         const share = i === groups.length - 1 ? remaining : Math.round((target * ids.length) / topicIds.length);
-        const picked = await pickFor({ topicIds: ids, difficulty: body.difficulty, language: body.language, count: share, excludeIds: questions.map((q) => q.bankId), seenIds, examId: exam.id });
+        const picked = await pickFor({ topicIds: ids, difficulty: body.difficulty, language: body.language, count: share, excludeIds: questions.map((q) => q.bankId), seenIds, examId: exam.id, budget });
         const subject = subjectById.get(sid);
         const marking = subjectMarking(exam, sid) ?? practiceMarking;
         questions.push(...picked.map((q) => tag(q, subject, marking)));
@@ -465,7 +476,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
       }
       // A subject came up short: top up from the whole selection.
       if (questions.length < target) {
-        const more = await pickFor({ topicIds, difficulty: body.difficulty, language: body.language, count: target - questions.length, excludeIds: questions.map((q) => q.bankId), seenIds, examId: exam.id });
+        const more = await pickFor({ topicIds, difficulty: body.difficulty, language: body.language, count: target - questions.length, excludeIds: questions.map((q) => q.bankId), seenIds, examId: exam.id, budget });
         for (const q of more) {
           const subject = topicInfo.get(q.topicId).subject;
           questions.push(tag(q, subject, subjectMarking(exam, subject.id) ?? practiceMarking));
@@ -476,6 +487,15 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
       }
       timeLimitSeconds = (body.durationMinutes ?? Math.max(MOCK_LIMITS.minMinutes, Math.ceil((questions.length * (config.practice?.secondsPerQuestion ?? 60)) / 60))) * 60;
       sections = groups.map(([sid]) => ({ name: subjectById.get(sid).name, subjectId: sid, questions: questions.filter((q) => q.subjectId === sid).length, minutes: null }));
+    }
+
+    // Language rule: every question in the test language, except language-subject
+    // questions (English section in a Hindi test). Never a mixed test.
+    const wrongLang = languageViolations(questions.filter((q) => q.lang), body.language);
+    if (wrongLang.length) {
+      throw Object.assign(httpError(409, 'Some questions of this test are not available in your language yet. Please try again shortly.', 'MOCK_LANGUAGE'), {
+        details: { language: body.language, missing: wrongLang.map((q) => q.bankId) },
+      });
     }
 
     // Full-length tests keep pattern order (section by section); others are shuffled by the bank already.
@@ -510,6 +530,9 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
       questions: questions.map((q) => ({ ...q, id: crypto.randomUUID() })),
       timeLimitSeconds,
       mock,
+      lang: body.language,
+      topicIds: usedTopics.map((t) => t.topic.id),
+      subjectIds: usedSubjects.map(([id]) => id),
     });
     const { set, created } = await library.createSet({
       id: setId,

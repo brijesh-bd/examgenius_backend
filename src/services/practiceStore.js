@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 
+import { subjectNameIn, topicNameIn } from './localNames.js';
 import { timingFor, effectiveAnswers, mockClock } from './mockSession.js';
 
 /**
@@ -19,7 +20,7 @@ export class PracticeStore {
 
   // ── Sessions ──────────────────────────────────────────────────────────────
 
-  async createSession({ userId, exam, subjects, topics, difficulty, requestedCount, questions, isPreview, retryOf = null, setId = null, questionSource = null, timeLimitSeconds = undefined, mock = null, learn = null }) {
+  async createSession({ userId, exam, subjects, topics, difficulty, requestedCount, questions, isPreview, retryOf = null, setId = null, questionSource = null, timeLimitSeconds = undefined, mock = null, learn = null, lang = null, practiceAgain = null, topicIds = null, subjectIds = null }) {
     const session = {
       _id: crypto.randomUUID(),
       userId,
@@ -33,6 +34,14 @@ export class PracticeStore {
       retryOf,
       setId, // Library set this test belongs to (null for partial retries)
       questionSource, // "bank" | "ai" (null for retries / older sets)
+      // Language the test was started in ('en' / 'hi'; null for older sets).
+      // Questions keep both languages in `i18n` when the bank has them.
+      ...(lang ? { lang } : {}),
+      // Practice again: { repeats, unseen } when the set repeats seen questions.
+      ...(practiceAgain ? { practiceAgain } : {}),
+      // Ids behind `topics` / `subjects` (names shown in the test language).
+      ...(topicIds ? { topicIds } : {}),
+      ...(subjectIds ? { subjectIds } : {}),
       timeLimitSeconds:
         timeLimitSeconds !== undefined
           ? timeLimitSeconds
@@ -251,6 +260,14 @@ export function scoreSession(session, answers, { correctMark = 1, negativeMark =
       section: q.section ?? null,
       marks: q.marks ?? null,
       negative: q.negative ?? null,
+      // Same review in every language the question has (result ?lang=).
+      ...(q.i18n && Object.keys(q.i18n).length ? {
+        i18n: Object.fromEntries(Object.entries(q.i18n).map(([l, t]) => [l, {
+          question: t.question, options: t.options, explanation: t.explanation, steps: t.steps ?? [],
+          concept: t.concept ?? null, tip: t.tip ?? null,
+          wrongReason: picked !== null && !ok ? (t.wrongReasons?.[picked] ?? null) : null,
+        }])),
+      } : {}),
     });
   }
   const round2 = (x) => Math.round(x * 100) / 100;
@@ -271,6 +288,9 @@ export function scoreSession(session, answers, { correctMark = 1, negativeMark =
     maxScore: round2(maxScore),
     accuracy: attempted === 0 ? 0 : correct / attempted,
     reviews,
+    lang: session.lang ?? null,
+    ...(session.topicIds ? { topicIds: session.topicIds } : {}),
+    ...(session.subjectIds ? { subjectIds: session.subjectIds } : {}),
     topicStats: [...topicTotals.values()],
     subjectStats: [...subjectTotals.values()].map((x) => ({ ...x, score: round2(x.score), maxScore: round2(x.maxScore) })),
     mockKind: session.mock?.kind ?? null,
@@ -280,48 +300,81 @@ export function scoreSession(session, answers, { correctMark = 1, negativeMark =
 // ── Public JSON shapes (match the app's fromJson) ──────────────────────────
 
 /** Session for the app: NO correctIndex / explanation. */
-export function toPublicSession(s) {
+/** Text of question [q] in [lang] when it has that language, else as stored. */
+function inLang(q, lang) {
+  const t = lang ? q.i18n?.[lang] : null;
+  return t ? { ...t, lang } : { question: q.question, options: q.options, lang: q.lang ?? null };
+}
+
+/**
+ * Session for the app, in [lang] (default: the language it was started in).
+ * Question ids never change with the language.
+ */
+export function toPublicSession(s, lang = null) {
+  const L = lang ?? s.lang ?? null;
   return {
     sessionId: s._id,
     setId: s.setId ?? null,
     examId: s.examId,
     examName: s.examName,
-    subjects: s.subjects,
-    topics: s.topics,
+    subjects: namesIn(L, s.subjects, s.subjectIds, subjectNameIn),
+    topics: namesIn(L, s.topics, s.topicIds, topicNameIn),
     difficulty: s.difficulty,
     requestedCount: s.requestedCount,
     timeLimitSeconds: s.timeLimitSeconds,
     isPreview: s.isPreview,
     questionSource: s.questionSource ?? null,
     // Mock tests only: kind, sections and marking (never answers).
-    mock: s.mock ?? null,
+    mock: s.mock ? { ...s.mock, sections: s.mock.sections?.map((sec) => ({ ...sec, name: subjectNameIn(L, sec.subjectId, sec.name) })) } : null,
     // Saved state of an interrupted mock test (resume).
     progress: s.progress ?? null,
+    lang: L,
+    // Set repeats questions the student has seen (whole pool done): wrong ones first.
+    practiceAgain: s.practiceAgain ?? null,
     // Server clock of a timed mock test (absent for practice / older tests).
     ...(s.endsAt ? { clock: { ...mockClock(s), serverNow: new Date().toISOString() } } : {}),
     questions: s.questions.map((q) => ({
+      ...publicText(q, L),
       id: q.id,
       topicId: q.topicId,
-      topicName: q.topicName,
+      topicName: topicNameIn(L, q.topicId, q.topicName),
       nodeId: q.nodeId ?? null,
-      ...(q.subjectId ? { subjectId: q.subjectId, subjectName: q.subjectName ?? null } : {}),
-      ...(q.section ? { section: q.section } : {}),
+      ...(q.subjectId ? { subjectId: q.subjectId, subjectName: subjectNameIn(L, q.subjectId, q.subjectName ?? null) } : {}),
+      ...(q.section ? { section: subjectNameIn(L, q.subjectId, q.section) } : {}),
+      // Language subject (English / Hindi Language): its text stays in this language.
+      ...(q.fixedLang ? { fixedLang: q.fixedLang } : {}),
       ...(q.marks != null ? { marks: q.marks, negative: q.negative ?? 0 } : {}),
-      question: q.question,
       // Chart / table data the question needs (Data Interpretation); absent otherwise.
       ...(q.visual ? { visual: q.visual } : {}),
-      options: q.options,
     })),
   };
 }
 
-export function toPublicResult(r) {
+function publicText(q, lang) {
+  const t = inLang(q, lang);
+  return {
+    question: t.question,
+    options: t.options,
+    // Language of this question's text, and every language it can be shown in.
+    lang: t.lang,
+    languages: q.i18n ? Object.keys(q.i18n) : (q.lang ? [q.lang] : []),
+  };
+}
+
+/** Names in [lang] when the ids are known (older records keep their names). */
+function namesIn(lang, names, ids, nameIn) {
+  if (!lang || !Array.isArray(ids) || !Array.isArray(names) || ids.length !== names.length) return names;
+  return names.map((n, i) => nameIn(lang, ids[i], n));
+}
+
+export function toPublicResult(r, lang = null) {
+  const L = lang ?? r.lang ?? null;
   return {
     resultId: r._id,
     sessionId: r.sessionId,
     examName: r.examName,
-    subjects: r.subjects,
-    topics: r.topics,
+    subjects: namesIn(L, r.subjects, r.subjectIds, subjectNameIn),
+    topics: namesIn(L, r.topics, r.topicIds, topicNameIn),
     difficulty: r.difficulty,
     total: r.total,
     correct: r.correct,
@@ -333,9 +386,18 @@ export function toPublicResult(r) {
     timeTakenSeconds: r.timeTakenSeconds,
     completedAt: new Date(r.completedAt).toISOString(),
     autoSubmitted: r.autoSubmitted,
-    reviews: r.reviews,
-    topicStats: r.topicStats,
-    subjectStats: r.subjectStats ?? [],
+    lang: L,
+    reviews: r.reviews.map((v) => {
+      const t = L ? v.i18n?.[L] : null;
+      return {
+        ...v,
+        ...(t ? { ...t, lang: L } : {}),
+        topicName: topicNameIn(L, v.topicId, v.topicName),
+        ...(v.subjectId ? { subjectName: subjectNameIn(L, v.subjectId, v.subjectName), section: v.section ? subjectNameIn(L, v.subjectId, v.section) : v.section } : {}),
+      };
+    }),
+    topicStats: (r.topicStats ?? []).map((t) => ({ ...t, topicName: topicNameIn(L, t.topicId, t.topicName) })),
+    subjectStats: (r.subjectStats ?? []).map((x) => ({ ...x, subjectName: subjectNameIn(L, x.subjectId, x.subjectName) })),
     mockKind: r.mockKind ?? null,
   };
 }

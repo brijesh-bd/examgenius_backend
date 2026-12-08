@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 
 import { connectDb } from '../src/db.js';
 import { QuestionBank } from '../src/services/questionBank.js';
+import { fakeTranslator } from './helpers/fakeTranslator.js';
 import { getSyllabus, findExam } from '../src/services/examService.js';
 import { mockPatterns } from '../src/data/examPatterns.js';
 import { MAX_SHARED, PaperBank, scopeOf, validatePaper } from '../src/services/paperBank.js';
@@ -59,7 +60,7 @@ before(async () => {
   await fresh.client.close();
   db = await connectDb({ uri: MONGO_URI, db: DB });
   bank = new QuestionBank(db.questionBank, db.sessions);
-  papers = new PaperBank(db, { bank, log: { warn() {} } });
+  papers = new PaperBank(db, { translator: fakeTranslator, bank, log: { warn() {} } });
   // 2.8 papers' worth per section: two fully unique papers, a third that needs a little sharing.
   await seed(Math.round(pattern.sections[0].questions * 2.8));
 });

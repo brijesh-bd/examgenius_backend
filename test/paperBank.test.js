@@ -9,6 +9,7 @@ import { connectDb } from '../src/db.js';
 import { UserStore } from '../src/services/userStore.js';
 import { PracticeStore } from '../src/services/practiceStore.js';
 import { QuestionBank } from '../src/services/questionBank.js';
+import { fakeTranslator } from './helpers/fakeTranslator.js';
 import { SubscriptionService } from '../src/services/subscription.js';
 import { LibraryStore } from '../src/services/libraryStore.js';
 import { NotesStore } from '../src/services/notesStore.js';
@@ -21,6 +22,7 @@ import { getSyllabus, findExam } from '../src/services/examService.js';
 import { mockPatterns } from '../src/data/examPatterns.js';
 import { provisionSuperAdmin } from '../src/services/adminAccess.js';
 import { PaperBank, validatePaper, scopeOf } from '../src/services/paperBank.js';
+import { testLanguageIssues } from '../src/services/languageAudit.js';
 
 const MONGO_URI = process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017';
 const DB = 'examgenius_test_papers';
@@ -93,7 +95,7 @@ before(async () => {
   await fresh.client.close();
   db = await connectDb({ uri: MONGO_URI, db: DB });
   bank = new QuestionBank(db.questionBank, db.sessions);
-  papers = new PaperBank(db, { bank, topUp: (...a) => (topUpImpl ? topUpImpl(...a) : []), log: { warn() {} } });
+  papers = new PaperBank(db, { translator: fakeTranslator, bank, topUp: (...a) => (topUpImpl ? topUpImpl(...a) : []), log: { warn() {} } });
   const app = createApp({
     config,
     users: new UserStore(db.users),
@@ -244,6 +246,74 @@ test('one published paper, independent attempts for each student', async () => {
   assert.equal(db2.attempt.sessionId, b.body.sessionId);
 });
 
+test('bilingual paper: the same questions in Hindi; a Hindi test has English only in the English section', async () => {
+  const p = await papers.get(published._id);
+  assert.deepEqual(p.languages, ['en', 'hi']);
+  assert.equal(p.bilingual, true);
+  // Every question has both versions (English Language: English text in both), same key and 4 options.
+  for (const x of p.questions) {
+    assert.ok(x.i18n.en && x.i18n.hi, `Q ${x.bankId} has both versions`);
+    assert.equal(x.i18n.en.options.length, 4);
+    assert.equal(x.i18n.hi.options.length, 4);
+    if (x.subjectId === 'english') {
+      assert.equal(x.fixedLang, 'en');
+      assert.equal(x.i18n.hi.question, x.i18n.en.question, 'English section stays English');
+    }
+  }
+  assert.deepEqual(testLanguageIssues(p.questions, 'hi'), []);
+  assert.deepEqual(testLanguageIssues(p.questions, 'en'), []);
+  // Listed for Hindi students too; a Hindi attempt gets the SAME questions in Hindi.
+  const hiStudent = await register();
+  const dash = await call('GET', '/mock/dashboard?examId=ssc_cgl&language=hi', undefined, hiStudent.token);
+  const row = dash.body.patterns.find((x) => x.id === pattern.id);
+  assert.ok(row.papers.some((x) => x.id === published._id));
+  assert.ok(row.sections.some((sec) => sec.subjectId === 'quant' && sec.name === 'गणित'), 'section names in Hindi');
+  const st = await call('POST', '/mock/start', { examId: 'ssc_cgl', kind: 'full', paperId: published._id, language: 'hi' }, hiStudent.token);
+  assert.equal(st.status, 201, JSON.stringify(st.body));
+  assert.equal(st.body.lang, 'hi');
+  const sess = await db.sessions.findOne({ _id: st.body.sessionId });
+  assert.deepEqual(sess.questions.map((x) => x.bankId), p.questions.map((x) => x.bankId), 'same questions, same order');
+  assert.deepEqual(sess.questions.map((x) => x.correctIndex), p.questions.map((x) => x.correctIndex));
+  for (const x of st.body.questions) {
+    if (x.subjectId === 'english') assert.ok(!/[ऀ-ॿ]/.test(x.question), 'English section question stays English');
+    else assert.match(x.question, /[ऀ-ॿ]/, 'every other question in Hindi');
+    assert.notEqual(x.section, 'Quantitative Aptitude');
+  }
+  assert.ok(st.body.mock.sections.every((sec) => /[ऀ-ॿ]/.test(sec.name)), 'section names in Hindi');
+  // Leave attempt statistics of the later tests unchanged.
+  await db.sessions.deleteMany({ _id: st.body.sessionId });
+  await db.practiceSets.deleteMany({ sessionId: st.body.sessionId });
+});
+
+test('publishing is blocked while a question lacks a language; missing questions are listed', async () => {
+  const v2 = await papers.newVersion(published._id, 'test');
+  const ack = (await papers.get(v2._id)).validation.warnings.map((w) => w.code);
+  await papers.approve(v2._id, 'test', null, { acknowledgeWarnings: ack });
+  await papers.unpublish(published._id, 'test');
+  // Question 0 loses its Hindi version and the AI cannot translate it.
+  const q0 = v2.questions.find((x) => x.subjectId !== 'english');
+  const idx = v2.questions.indexOf(q0);
+  const saved = await db.questionBank.findOne({ _id: q0.bankId });
+  const lang = saved.sourceLang === 'hi' ? 'en' : 'hi';
+  await db.questionBank.updateOne({ _id: q0.bankId }, { $unset: { [lang]: '' } });
+  const failing = { model: 'down', translate: async (args) => args.questions.map(() => ({ error: 'option_1_numbers_differ' })) };
+  const blocked = new PaperBank(db, { bank, translator: failing, log: { info() {}, warn() {}, error() {} } });
+  await assert.rejects(blocked.publish(v2._id, 'test', { acknowledgeWarnings: ack }), (e) => {
+    assert.equal(e.code, 'TRANSLATION_MISSING');
+    assert.deepEqual(e.details.questions.map((m) => [m.index, m.bankId, m.missing]), [[idx, q0.bankId, [lang]]]);
+    return true;
+  });
+  assert.equal((await papers.get(v2._id)).status, 'approved', 'not published');
+  // Translation works again → published, bilingual.
+  const ok = await papers.publish(v2._id, 'test', { acknowledgeWarnings: ack });
+  assert.equal(ok.status, 'published');
+  assert.ok((await db.questionBank.findOne({ _id: q0.bankId }))[lang], 'translation saved to the bank');
+  // Back to the original paper for the next tests.
+  await papers.unpublish(v2._id, 'test');
+  await papers.publish(published._id, 'test');
+  await db.mockPapers.deleteOne({ _id: v2._id });
+});
+
 test('published papers are immutable; changes create a new version; history is kept', async () => {
   const rep = await call('POST', `/admin/papers/${published._id}/questions/0/replace`, {}, adminToken);
   assert.equal(rep.status, 409);
@@ -310,6 +380,9 @@ test('validatePaper: structural, marking and duplicate errors', () => {
 });
 
 test('one active job per exam stage; insufficient questions fail without AI; retry', async () => {
+  // English-only pool for this test (publishing earlier papers translated some questions).
+  const withHi = await db.questionBank.find({ 'hi.question': { $exists: true } }, { projection: { hi: 1 } }).toArray();
+  await db.questionBank.updateMany({ _id: { $in: withHi.map((d) => d._id) } }, { $unset: { hi: '' } });
   const a = await papers.enqueue({ patternId: pattern.id, language: 'hi', count: 1 });
   const b = await papers.enqueue({ patternId: pattern.id, language: 'hi', count: 1 });
   assert.equal(a.created, true);
@@ -328,9 +401,13 @@ test('one active job per exam stage; insufficient questions fail without AI; ret
   assert.equal(rt.status, 202);
   assert.equal(rt.body.job.retryOf, j._id);
   await papers.runJobs();
+  for (const d of withHi) await db.questionBank.updateOne({ _id: d._id }, { $set: { hi: d.hi } });
 });
 
 test('AI top-up fills the bank only for a short section and is flagged for review', async () => {
+  // English-only pool (publishing earlier papers translated some questions into Hindi).
+  const withHi = await db.questionBank.find({ 'hi.question': { $exists: true } }, { projection: { hi: 1 } }).toArray();
+  await db.questionBank.updateMany({ _id: { $in: withHi.map((d) => d._id) } }, { $unset: { hi: '' } });
   // A Hindi paper: no Hindi questions, so every section is short. The fake
   // top-up "writes" approved Hindi questions into the shared bank.
   let calls = 0;
@@ -348,14 +425,18 @@ test('AI top-up fills the bank only for a short section and is flagged for revie
   try {
     const job = await generateOne('hi');
     assert.equal(job.status, 'succeeded', JSON.stringify(job.error));
-    assert.ok(calls >= pattern.sections.length);
-    assert.ok(job.aiQuestions >= pattern.totalQuestions);
+    // Every section is short in Hindi except the English Language section,
+    // whose (English) questions serve Hindi papers as they are.
+    const nonEnglish = pattern.sections.filter((sec) => sec.subjectId !== 'english');
+    assert.ok(calls >= nonEnglish.length);
+    assert.ok(job.aiQuestions >= nonEnglish.reduce((a, sec) => a + sec.questions, 0));
     const p = await papers.get(job.produced[0]);
     assert.ok(p.validation.warnings.some((w) => w.code === 'AI_GENERATED'));
     assert.equal(p.status, 'pending_review', 'AI-written papers are never auto-published');
   } finally {
     topUpImpl = null;
     await call('PUT', `/admin/paper-config/${encodeURIComponent(pattern.id)}/hi`, { autoPublish: false }, superToken);
+    for (const d of withHi) await db.questionBank.updateOne({ _id: d._id }, { $set: { hi: d.hi } });
   }
 });
 
@@ -382,6 +463,7 @@ test('auto-publish: off by default, Super Admin only, global emergency switch', 
   // Emergency switch: nothing is auto-published any more.
   assert.equal((await call('PUT', '/admin/paper-config-global', { autoPublishDisabled: true }, superToken)).status, 200);
   const job2 = await generateOne();
+  assert.equal(job2.status, 'succeeded', JSON.stringify(job2.error));
   assert.equal((await papers.get(job2.produced[0])).status, 'pending_review');
   await call('PUT', '/admin/paper-config-global', { autoPublishDisabled: false }, superToken);
   await call('PUT', `/admin/paper-config/${encodeURIComponent(pattern.id)}/en`, { autoPublish: false }, superToken);

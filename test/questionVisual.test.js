@@ -11,6 +11,7 @@ import { connectDb } from '../src/db.js';
 import { UserStore } from '../src/services/userStore.js';
 import { PracticeStore } from '../src/services/practiceStore.js';
 import { QuestionBank, fingerprint, qualityIssues } from '../src/services/questionBank.js';
+import { fakeTranslator } from './helpers/fakeTranslator.js';
 import { SubscriptionService } from '../src/services/subscription.js';
 import { LibraryStore } from '../src/services/libraryStore.js';
 import { NotesStore } from '../src/services/notesStore.js';
@@ -225,7 +226,7 @@ before(async () => {
   await fresh.client.close();
   db = await connectDb({ uri: MONGO_URI, db: DB });
   bank = new QuestionBank(db.questionBank, db.sessions);
-  papers = new PaperBank(db, { bank, log: { warn() {} } });
+  papers = new PaperBank(db, { translator: fakeTranslator, bank, log: { warn() {} } });
   const app = createApp({
     config,
     users: new UserStore(db.users),
@@ -362,12 +363,12 @@ test('legacy questions: text-only and inline-table questions keep working; missi
   ];
   const stored = await bank.add(legacy, { examId: 'ssc_cgl', language: 'en', model: 'legacy', subjectOf: () => s.id });
   const docs = await db.questionBank.find({ _id: { $in: stored.map((x) => x.bankId) } }).toArray();
-  const byText = (t) => docs.find((d) => d.question.startsWith(t));
+  const byText = (t) => docs.find((d) => d.en.question.startsWith(t));
   assert.equal(byText('Legacy').status, 'approved');
   assert.equal(byText('Legacy').visual, undefined, 'no visual field added');
   assert.equal(byText('Refer to the table').status, 'approved', 'inline tables are answerable');
   const pie = byText('Study the following pie chart');
   assert.equal(pie.status, 'pending', 'a missing graph is never auto-approved');
   assert.ok(pie.qualityIssues.includes('visual_missing'));
-  assert.equal(pie.question, legacy[2].question, 'nothing invented or rewritten');
+  assert.equal(pie.en.question, legacy[2].question, 'nothing invented or rewritten');
 });

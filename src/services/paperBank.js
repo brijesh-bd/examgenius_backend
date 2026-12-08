@@ -22,7 +22,7 @@ import crypto from 'node:crypto';
 import { findExam, getSyllabus } from './examService.js';
 import { findMockPattern, mockPatterns } from '../data/examPatterns.js';
 import { examCatalog } from '../data/examCatalog.js';
-import { qualityIssues, questionKey } from './questionBank.js';
+import { LANGS, fromBankDoc, hasLang, langBlock, langsOf, qualityIssues, questionKey } from './questionBank.js';
 import { checkAnswerConsistency } from './questionGenerator.js';
 
 export const PAPER_STATUSES = ['failed', 'pending_review', 'approved', 'published', 'unpublished', 'rejected'];
@@ -66,6 +66,16 @@ export class PaperError extends Error {
 }
 
 export const scopeOf = (patternId, language) => `${patternId}:${language}`;
+/** Pattern id of a scope ("<patternId>:<language>"). */
+export const patternOfScope = (scope) => scope.slice(0, scope.lastIndexOf(':'));
+/** Every language scope of a pattern: papers are bilingual, so they share questions and numbers. */
+export const scopesOfPattern = (patternId) => LANGS.map((l) => scopeOf(patternId, l));
+
+/**
+ * Languages a paper question must have before publishing: both, except
+ * language subjects (English Language: English; Hindi Language: Hindi).
+ */
+export const requiredLangs = (d) => (d.fixedLang ? [d.fixedLang] : [...LANGS]);
 
 /** Exam + verified pattern for a pattern id ("ssc_cgl:tier_1"). */
 export function resolvePattern(patternId) {
@@ -128,7 +138,8 @@ export function validatePaper(paper, { pattern, subjects, bankState = new Map(),
   const seenIds = new Map();
   const seenText = new Map();
   qs.forEach((q, index) => {
-    for (const code of qualityIssues(q, paper.language)) {
+    // Language subjects are checked in their own language (English section of a Hindi paper).
+    for (const code of qualityIssues(q, q.fixedLang ?? paper.language)) {
       errors.push(issue(`Q_${code.toUpperCase()}`, `Q${index + 1}: ${code.replaceAll('_', ' ')}.`, { index }));
     }
     if (Array.isArray(q.options) && q.options.length === 4 && Number.isInteger(q.correctIndex)) {
@@ -193,6 +204,9 @@ export function paperSummary(p) {
     patternId: p.patternId,
     stage: p.stage,
     language: p.language,
+    // Languages students can take it in (bilingual papers: both) and what blocks publishing.
+    languages: p.languages ?? [p.language],
+    translationMissing: p.translationMissing ?? [],
     title: p.title,
     number: p.number,
     version: p.version,
@@ -222,7 +236,9 @@ export class PaperBank {
    * @param topUp optional async ({ exam, subject, language, count }) => bankIds[]
    *   (AI top-up of the shared bank; omitted = never call the AI)
    */
-  constructor(db, { bank, topUp = null, now = () => new Date(), log = console } = {}) {
+  /** @param translator completes paper questions in both languages before publishing (live AI). */
+  constructor(db, { bank, topUp = null, translator = null, now = () => new Date(), log = console } = {}) {
+    this.translator = translator;
     this.papers = db.mockPapers;
     this.jobs = db.mockPaperJobs;
     this.config = db.mockPaperConfig;
@@ -339,8 +355,10 @@ export class PaperBank {
   // ── Generation ────────────────────────────────────────────────────────────
 
   async #liveIn(scope, exceptId = null) {
+    // Bilingual papers: a Hindi student can get an English-scope paper and vice
+    // versa, so overlap is checked across both language scopes of the pattern.
     return this.papers.find(
-      { scope, status: { $in: LIVE }, ...(exceptId ? { _id: { $ne: exceptId } } : {}) },
+      { scope: { $in: scopesOfPattern(patternOfScope(scope)) }, status: { $in: LIVE }, ...(exceptId ? { _id: { $ne: exceptId } } : {}) },
       { projection: { title: 1, number: 1, version: 1, 'questions.bankId': 1, 'questions.question': 1 } },
     ).toArray();
   }
@@ -468,9 +486,47 @@ export class PaperBank {
     };
   }
 
+  /** Paper numbers run per pattern (both languages): "Mock 3" is one paper in either language. */
   async #nextNumber(scope) {
-    const r = await this.config.findOneAndUpdate({ _id: `seq:${scope}` }, { $inc: { n: 1 } }, { upsert: true, returnDocument: 'after' });
+    const patternId = patternOfScope(scope);
+    const key = `seq:pattern:${patternId}`;
+    if (!(await this.config.findOne({ _id: key }))) {
+      // Continue after the numbers the per-language sequences already used.
+      const old = await this.config.find({ _id: { $in: scopesOfPattern(patternId).map((sc) => `seq:${sc}`) } }).toArray();
+      await this.config.updateOne({ _id: key }, { $setOnInsert: { n: Math.max(0, ...old.map((o) => o.n ?? 0)) } }, { upsert: true });
+    }
+    const r = await this.config.findOneAndUpdate({ _id: key }, { $inc: { n: 1 } }, { returnDocument: 'after' });
     return r.n;
+  }
+
+  /**
+   * Gives every question of [paper] its required languages: missing versions
+   * are translated into the shared bank (same checks as any translation),
+   * then the paper copy gets both languages (`i18n`). Returns the updated
+   * questions and what is still missing ({ index, bankId, section, question, missing[] }).
+   */
+  async ensureBilingual(paper) {
+    const ids = paper.questions.map((q) => q.bankId);
+    const load = async () => new Map((await this.bankCol.find({ _id: { $in: ids } }).toArray()).map((d) => [d._id, d]));
+    let docs = await load();
+    const lacking = (d) => requiredLangs(d).filter((l) => !langBlock(d, l));
+    for (const to of LANGS) {
+      const want = [...docs.values()].filter((d) => lacking(d).includes(to));
+      if (want.length) await this.bank.translateDocs(want, to, null, this.translator ?? this.bank.translator);
+    }
+    // English Language: a Hindi explanation is welcome but never blocks publishing.
+    const enOnly = [...docs.values()].filter((d) => d.fixedLang === 'en' && !langBlock(d, 'hi'));
+    if (enOnly.length) await this.bank.translateDocs(enOnly, 'hi', null, this.translator ?? this.bank.translator).catch(() => []);
+    docs = await load();
+    const missing = [];
+    const questions = paper.questions.map((q, index) => {
+      const d = docs.get(q.bankId);
+      const lack = d ? lacking(d) : [...LANGS];
+      if (lack.length) missing.push({ index, bankId: q.bankId, section: q.section ?? null, question: String(q.question ?? '').slice(0, 120), missing: lack });
+      if (!d) return q;
+      return { ...q, i18n: Object.fromEntries(langsOf(d).map((l) => [l, langBlock(d, l)])), fixedLang: d.fixedLang ?? null };
+    });
+    return { questions, missing, languages: missing.length ? [paper.language] : [...LANGS] };
   }
 
   /**
@@ -514,6 +570,11 @@ export class PaperBank {
       updatedAt: now,
       history: [{ at: now, by: actorId, action: 'generated' }],
     };
+    // Both languages from the start when possible (publishing requires them).
+    const bi = await this.ensureBilingual(paper);
+    paper.questions = bi.questions;
+    paper.languages = bi.languages;
+    paper.translationMissing = bi.missing;
     paper.validation = await this.validate(paper);
     paper.status = paper.validation.passed ? 'pending_review' : 'failed';
     await this.papers.insertOne(paper);
@@ -524,11 +585,12 @@ export class PaperBank {
   async #maybeAutoPublish(paper, cfg) {
     const g = await this.globalConfig();
     const clean = paper.validation.passed && paper.validation.warnings.length === 0 && (paper.origin?.aiQuestions ?? 0) === 0;
-    if (!cfg.autoPublish || g.autoPublishDisabled || !clean) return;
+    // Never auto-published while a question lacks a language.
+    if (!cfg.autoPublish || g.autoPublishDisabled || !clean || paper.translationMissing?.length) return;
     const now = this.now();
     const r = await this.papers.updateOne(
       { _id: paper._id, status: 'pending_review' },
-      { $set: { status: 'published', autoPublished: true, reviewedAt: now, reviewedBy: 'auto', publishedAt: now, publishedBy: 'auto', updatedAt: now }, $push: { history: { at: now, by: 'auto', action: 'auto_publish' } } },
+      { $set: { status: 'published', bilingual: true, autoPublished: true, reviewedAt: now, reviewedBy: 'auto', publishedAt: now, publishedBy: 'auto', updatedAt: now }, $push: { history: { at: now, by: 'auto', action: 'auto_publish' } } },
     );
     if (r.modifiedCount) await this.#audit('system:auto-publish', 'paper_auto_publish', paper._id, { scope: paper.scope });
   }
@@ -621,9 +683,10 @@ export class PaperBank {
     const p = await this.revalidate(id);
     if (!['approved', 'unpublished'].includes(p.status)) throw new PaperError('BAD_STATUS', 'Only an approved paper can be published.');
     if (!p.validation.passed) throw new PaperError('VALIDATION_FAILED', 'This paper no longer passes validation (e.g. a question was rejected). Create a new version.', { errors: p.validation.errors });
-    // Students must never get two versions of the same paper at once.
+    // Students must never get two versions of the same paper at once (numbers
+    // are per pattern; older per-language papers are matched by scope).
     const sibling = await this.papers.findOne(
-      { scope: p.scope, number: p.number, status: 'published', _id: { $ne: p._id } },
+      { $or: [{ scope: p.scope }, { patternId: p.patternId, bilingual: true }], number: p.number, status: 'published', _id: { $ne: p._id } },
       { projection: { title: 1, version: 1 } },
     );
     if (sibling) {
@@ -631,10 +694,20 @@ export class PaperBank {
     }
     // Warnings that appeared AFTER approval (e.g. a new overlapping paper) need a fresh look.
     const acked = this.#needsAck(p, acknowledgeWarnings, p.acknowledgedWarnings ?? []);
+    // Both languages, same questions: translate what is missing, else block.
+    const bi = await this.ensureBilingual(p);
+    if (bi.missing.length) {
+      await this.papers.updateOne({ _id: p._id }, { $set: { questions: bi.questions, translationMissing: bi.missing, updatedAt: this.now() } });
+      throw new PaperError(
+        'TRANSLATION_MISSING',
+        `${bi.missing.length} question(s) are not available in both languages yet. Translate or replace them, then publish.`,
+        { questions: bi.missing },
+      );
+    }
     return this.#transition(
       id,
       ['approved', 'unpublished'],
-      { status: 'published', publishedAt: this.now(), publishedBy: actorId, ...(acked.length ? { acknowledgedWarnings: [...new Set([...(p.acknowledgedWarnings ?? []), ...acked])] } : {}) },
+      { status: 'published', publishedAt: this.now(), publishedBy: actorId, questions: bi.questions, languages: bi.languages, bilingual: true, translationMissing: [], ...(acked.length ? { acknowledgedWarnings: [...new Set([...(p.acknowledgedWarnings ?? []), ...acked])] } : {}) },
       'published',
       actorId,
       acked.length ? `new warnings acknowledged: ${acked.join(', ')}` : null,
@@ -663,10 +736,11 @@ export class PaperBank {
     const inPaper = p.questions.map((q) => q.bankId);
     let next;
     if (bankId) {
-      const d = await this.bankCol.findOne({ _id: bankId, status: 'approved', language: p.language, topicId: { $in: topicIds }, examIds: p.examId });
+      const d = await this.bankCol.findOne({ _id: bankId, status: 'approved', $and: [hasLang(p.language)], topicId: { $in: topicIds }, examIds: p.examId });
       if (!d) throw new PaperError('BAD_REPLACEMENT', 'That question is not an approved question of this section and language.');
       if (inPaper.includes(bankId)) throw new PaperError('BAD_REPLACEMENT', 'That question is already in the paper.');
-      next = { bankId: d._id, topicId: d.topicId, subjectId: d.subjectId ?? null, nodeId: d.nodeId ?? null, difficulty: d.difficulty, question: d.question, options: d.options, correctIndex: d.correctIndex, explanation: d.explanation, formula: d.formula, steps: d.steps, concept: d.concept, tip: d.tip, wrongReasons: d.wrongReasons, visual: d.visual ?? null };
+      const { id: _i, validation: _v, ...q } = fromBankDoc(d, p.language);
+      next = q;
     } else {
       const live = await this.#liveIn(p.scope, p._id);
       const usedElsewhere = live.flatMap((x) => x.questions.map((q) => q.bankId));
@@ -898,7 +972,8 @@ export class PaperBank {
   /** Published papers of a pattern + language (no questions). */
   async published(patternId, language) {
     return this.papers
-      .find({ scope: scopeOf(patternId, language), status: 'published' }, { projection: { questions: 0, history: 0, validation: 0 } })
+      // Bilingual papers serve both languages; older single-language papers only their own.
+      .find({ patternId, status: 'published', $or: [{ scope: scopeOf(patternId, language) }, { languages: language }] }, { projection: { questions: 0, history: 0, validation: 0 } })
       .sort({ number: 1, version: -1 })
       .toArray();
   }

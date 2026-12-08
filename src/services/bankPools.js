@@ -1,24 +1,32 @@
 import { BANK_PATTERNS } from '../data/syllabusTrees/index.js';
 import { examCatalog } from '../data/examCatalog.js';
 import { topicIndex } from './examService.js';
+import { config as appConfig } from '../config.js';
+import { hasLang } from './questionBank.js';
 
 /**
  * Question-pool capacity for the shared bank (collection `pool_config`).
  *
- * A pool = exam × topic × language × difficulty (× stage when the request has
- * one). Only APPROVED, non-duplicate questions count. Capacity is a target for
+ * A pool = topic × difficulty (× exam / stage when the request has one).
+ * Both languages are ONE bilingual record, so a pool is never per language.
+ * Only APPROVED, non-duplicate questions count. Capacity is a target for
  * routine AI generation, never a delete limit: when a pool is full the app
  * serves stored questions, and extra AI questions go to the admin queue.
  *
  * Config lookup (first match wins): `topic:<topicId>` → `subject:<subjectId>`
- * → `default`. Seeded default: Maths (`quant`) = 2,000 per topic, split
- * 30 / 40 / 30 (easy / medium / hard). Other subjects have no target until an
- * admin sets one (generation is then unlimited, as before).
+ * → `default`, then the defaults from config (`bank.pool`): 600 per topic,
+ * Maths (`quant`) 2,000, split 30 / 40 / 30 (easy / medium / hard).
  */
-export const DEFAULT_POOL_CONFIG = Object.freeze({
-  'subject:quant': { capacity: 2000, distribution: { easy: 0.3, medium: 0.4, hard: 0.3 } },
-  default: { capacity: null, distribution: { easy: 0.3, medium: 0.4, hard: 0.3 } },
-});
+export function poolDefaults(pool = appConfig.bank.pool) {
+  const distribution = pool.distribution;
+  return Object.freeze({
+    ...Object.fromEntries(Object.entries(pool.subjectCapacity ?? {}).map(([id, capacity]) => [`subject:${id}`, { capacity, distribution }])),
+    default: { capacity: pool.defaultCapacity ?? null, distribution },
+  });
+}
+
+/** Defaults of the running app (config.bank.pool). */
+export const DEFAULT_POOL_CONFIG = poolDefaults();
 
 /** Approved, canonical (not a duplicate of another record). */
 export const COUNTABLE = { status: 'approved', duplicateOf: null };
@@ -47,8 +55,9 @@ export function examStages(examId) {
 
 export class BankPools {
   /** @param {{poolConfig: import('mongodb').Collection, bank: import('mongodb').Collection}} cols */
-  constructor({ poolConfig, bank }) {
+  constructor({ poolConfig, bank, defaults = DEFAULT_POOL_CONFIG }) {
     this.cfg = poolConfig;
+    this.defaults = defaults;
     this.bank = bank;
     // Per-pool lock: count + insert are serialised so parallel generations
     // cannot approve past capacity (single API process; see report).
@@ -60,10 +69,10 @@ export class BankPools {
     const rows = await this.cfg.find({ _id: { $in: ids } }).toArray();
     const byId = new Map(rows.map((r) => [r._id, r]));
     for (const id of ids) {
-      const c = byId.get(id) ?? DEFAULT_POOL_CONFIG[id];
-      if (c) return { scope: id, capacity: c.capacity ?? null, distribution: c.distribution ?? DEFAULT_POOL_CONFIG.default.distribution };
+      const c = byId.get(id) ?? this.defaults[id];
+      if (c) return { scope: id, capacity: c.capacity ?? null, distribution: c.distribution ?? this.defaults.default.distribution };
     }
-    return { scope: 'default', ...DEFAULT_POOL_CONFIG.default };
+    return { scope: 'default', ...this.defaults.default };
   }
 
   /** Target for one difficulty (capacity × share); null = no target. */
@@ -73,8 +82,9 @@ export class BankPools {
     return Math.round(config.capacity * (config.distribution[difficulty] ?? 0));
   }
 
-  static poolFilter({ examId, topicId, language, difficulty, stage }) {
-    const f = { ...COUNTABLE, source: 'ai', topicId, language };
+  /** `language` is ignored: one bilingual record per question, one pool per topic. */
+  static poolFilter({ examId, topicId, difficulty, stage }) {
+    const f = { ...COUNTABLE, source: 'ai', topicId };
     if (examId) f.examIds = examId;
     if (difficulty && difficulty !== 'mixed') f.difficulty = difficulty;
     // A stage pool holds that stage's questions plus all-level ones.
@@ -113,8 +123,8 @@ export class BankPools {
     }
   }
 
-  static lockKey({ topicId, language, difficulty }) {
-    return `${topicId}|${language}|${difficulty ?? '*'}`;
+  static lockKey({ topicId, difficulty }) {
+    return `${topicId}|${difficulty ?? '*'}`;
   }
 
   /**
@@ -125,12 +135,12 @@ export class BankPools {
     const match = { ...COUNTABLE, source: 'ai' };
     if (examId) match.examIds = examId;
     if (subjectId) match.subjectId = subjectId;
-    if (language) match.language = language;
+    if (language) match.$and = [hasLang(language)];
     const [rows, pending, rejected, duplicates] = await Promise.all([
       this.bank
         .aggregate([
           { $match: match },
-          { $group: { _id: { t: '$topicId', s: '$subjectId', l: '$language', d: '$difficulty', st: { $ifNull: ['$stage', 'all'] } }, n: { $sum: 1 } } },
+          { $group: { _id: { t: '$topicId', s: '$subjectId', l: { $ifNull: ['$sourceLang', '$language'] }, d: '$difficulty', st: { $ifNull: ['$stage', 'all'] } }, n: { $sum: 1 } } },
           { $sort: { '_id.t': 1 } },
         ])
         .toArray(),
@@ -158,8 +168,8 @@ export class BankPools {
   async listConfig() {
     const rows = await this.cfg.find({}).toArray();
     const stored = new Map(rows.map((r) => [r._id, r]));
-    const ids = new Set([...Object.keys(DEFAULT_POOL_CONFIG), ...stored.keys()]);
-    return [...ids].sort().map((id) => ({ scope: id, ...(stored.get(id) ?? DEFAULT_POOL_CONFIG[id]), stored: stored.has(id) }));
+    const ids = new Set([...Object.keys(this.defaults), ...stored.keys()]);
+    return [...ids].sort().map((id) => ({ scope: id, ...(stored.get(id) ?? this.defaults[id]), stored: stored.has(id) }));
   }
 
   async setConfig(scope, { capacity, distribution }, adminId) {
@@ -171,7 +181,7 @@ export class BankPools {
       if (Math.abs(sum - 1) > 0.001) throw new Error('Distribution must add up to 1');
       set.distribution = distribution;
     }
-    const base = DEFAULT_POOL_CONFIG[scope] ?? DEFAULT_POOL_CONFIG.default;
+    const base = this.defaults[scope] ?? this.defaults.default;
     await this.cfg.updateOne(
       { _id: scope },
       { $set: set, $setOnInsert: { ...(capacity === undefined ? { capacity: base.capacity } : {}), ...(distribution === undefined ? { distribution: base.distribution } : {}) } },

@@ -129,12 +129,12 @@ test('quality checks: structure, answer key, language; pending unless validated'
   assert.ok(doc.qualityIssues.includes('not_validated'));
   assert.equal(doc.userId, undefined, 'no personal data in the shared bank');
 
-  // Same text, different options → near duplicate, held for review.
-  const twin = { ...q(topic, 'easy'), question: doc.question, options: ['w', 'x', 'y', 'z'] };
-  const [dup] = await bank.add([twin], { examId: 'ssc_cgl', language: 'en' });
-  const dupDoc = await db.questionBank.findOne({ _id: dup.bankId });
-  assert.equal(dupDoc.status, 'pending');
-  assert.equal(dupDoc.duplicateOf, doc._id);
+  // Same text, different options → near duplicate of a stored question: not saved.
+  const before = await db.questionBank.countDocuments({ topicId: topic });
+  const twin = { ...q(topic, 'easy'), question: doc.en.question, options: ['w', 'x', 'y', 'z'] };
+  const stored = await bank.add([twin], { examId: 'ssc_cgl', language: 'en' });
+  assert.deepEqual(stored, [], 'near-duplicate skipped');
+  assert.equal(await db.questionBank.countDocuments({ topicId: topic }), before);
 });
 
 test('patterns: verified SSC CGL is usable; unverified railway and unmapped SSC JE are not', () => {
@@ -178,9 +178,12 @@ test('first-time student: dashboard counts come from the shared bank', async () 
   assert.deepEqual(gd.body.subjects.map((s) => s.id), ['quant', 'reasoning', 'general_science', 'general_awareness']);
   const so = await call('GET', '/mock/dashboard?examId=ibps_so_it&language=en', undefined, token);
   assert.deepEqual(so.body.subjects.map((s) => s.id), ['reasoning', 'english', 'quant', 'professional_it']);
-  // Hindi pool is separate.
+  // Hindi: these questions have no Hindi version yet, except the English
+  // Language section, whose English questions are used in Hindi tests as they are.
   const hi = await call('GET', '/mock/dashboard?examId=ssc_cgl&language=hi', undefined, token);
-  assert.equal(hi.body.totalAvailable, 0);
+  assert.equal(hi.body.totalAvailable, 30);
+  assert.equal(hi.body.subjects.find((s) => s.id === 'english').available.total, 30);
+  assert.equal(hi.body.subjects.find((s) => s.id === 'english').languageMode, 'english_only');
 });
 
 test('full-length test: pattern, marking, no answers, no duplicates, scoring, Library, retake', async () => {
