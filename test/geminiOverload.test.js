@@ -49,10 +49,22 @@ test('without overloadWaitsMs (other features) behaviour is unchanged: one pass 
   assert.equal(calls.length, 4);
 });
 
-test('quota exhaustion is never retried by overload rounds', async () => {
+test('quota exhaustion is never retried by overload rounds (no known short wait → no backoff)', async () => {
   const { c, calls } = client(() => quota());
   await assert.rejects(c.generate({ ...args, models: ['m1'], overloadWaitsMs: [1, 1] }), (e) => e.quotaExhausted === true);
   assert.equal(calls.length, 1);
+});
+
+test('a used-up DAILY quota is never waited for: the next model is tried at once', async () => {
+  const daily = () => new Response(JSON.stringify({ error: { status: 'RESOURCE_EXHAUSTED', message: 'quota', details: [
+    { '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', quotaValue: '20', quotaDimensions: { model: 'x' } }] },
+    { '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '8000s' },
+  ] } }), { status: 429 });
+  let n = 0;
+  const { c, calls } = client(() => (n++ === 0 ? daily() : ok({ a: 1 })));
+  const r = await c.generate({ ...args, models: ['daily-a', 'daily-b'] });
+  assert.equal(calls.length, 2, 'no wait on the used-up model');
+  assert.equal(r.model, 'daily-b');
 });
 
 test('Quick Revision tries the notes models first, then the other configured models', async () => {

@@ -1,4 +1,5 @@
 import { AiServiceError, GenerationError } from './questionGenerator.js';
+import { isDailyQuota } from './aiLog.js';
 
 /**
  * One place that decides what an AI failure IS, from facts — the HTTP status
@@ -12,7 +13,9 @@ import { AiServiceError, GenerationError } from './questionGenerator.js';
 
 /** code → HTTP status for the app, whether a later retry can help, default text. */
 export const AI_ERRORS = {
-  AI_QUOTA_EXHAUSTED: { status: 503, temporary: true, message: 'The AI service has reached its usage limit. Please try again later.' },
+  AI_QUOTA_EXHAUSTED: { status: 503, temporary: true, message: 'Many students are generating at the same time. Please try again in 1 minute.' },
+  // Free-tier daily quota used up on every model: nothing new until it resets.
+  AI_DAILY_LIMIT: { status: 503, temporary: false, message: "Today's AI limit has been reached. You can still open the notes and questions that are already prepared; new content can be created again tomorrow." },
   AI_NOT_CONFIGURED: { status: 503, temporary: false, message: 'AI service is not configured correctly.' },
   AI_AUTH_FAILED: { status: 503, temporary: false, message: 'AI service authentication failed. Please contact the administrator.' },
   AI_BAD_REQUEST: { status: 503, temporary: false, message: 'The AI service rejected this request. Please contact support if it keeps happening.' },
@@ -97,13 +100,22 @@ function legacyCode(err) {
  *   fallbackTried — another model was tried
  *   saved         — false: nothing from this generation was saved
  */
+/** What a student reads for any AI failure other than a used-up quota. */
+export const STUDENT_MESSAGE = 'We could not prepare this right now. Please try again.';
+
 export function aiErrorInfo(err) {
   if (!(err instanceof GenerationError) && !(err instanceof AiServiceError)) return null;
-  const code = AI_ERRORS[err.code] ? err.code : legacyCode(err);
+  let code = AI_ERRORS[err.code] ? err.code : legacyCode(err);
+  // A per-minute limit was already waited out and retried by the AI clients;
+  // a DAILY one cannot be waited for: say so, and the apps link saved content.
+  if (code === 'AI_QUOTA_EXHAUSTED' && isDailyQuota(err)) code = 'AI_DAILY_LIMIT';
   const def = AI_ERRORS[code];
   // Generation errors carry a precise message; provider errors get the safe
   // default text (the raw provider message can contain internal details).
-  const message = err instanceof GenerationError || code === 'AI_NOT_CONFIGURED' ? err.message || def.message : def.message;
+  // Students see ONE short text per situation: the quota message, or a
+  // general one. The real reason (Gemini status and message, code, stage) is
+  // only in the server log (logGeminiHttpError, ai_generation lines).
+  const message = code === 'AI_QUOTA_EXHAUSTED' || code === 'AI_DAILY_LIMIT' ? def.message : STUDENT_MESSAGE;
   const body = {
     error: message,
     code,

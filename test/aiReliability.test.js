@@ -211,12 +211,12 @@ test('every HTTP status maps to a code and a retry policy (stream)', async () =>
   assert.equal(aiErrorInfo(classifyHttp(408, {})).body.retryable, true);
 });
 
-test('HTTP 429: quota code with retry-after; no model switch for a project-wide quota', async () => {
-  const quota = new Response(JSON.stringify({ error: { status: 'RESOURCE_EXHAUSTED', message: 'quota', details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '30s' }] } }), { status: 429 });
-  const { c, seen } = client([quota]);
+test('HTTP 429: short limit → backoff retries on the same model; then quota code with retry-after, no model switch for a project-wide quota', async () => {
+  const quota = () => new Response(JSON.stringify({ error: { status: 'RESOURCE_EXHAUSTED', message: 'quota', details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '30s' }] } }), { status: 429 });
+  const { c, seen } = client([quota(), quota(), quota()]);
   const err = await streamJson(c, args()).catch((e) => e);
   assert.equal(err.code, 'AI_QUOTA_EXHAUSTED');
-  assert.deepEqual(seen, ['m1']);
+  assert.deepEqual(seen, ['m1', 'm1', 'm1'], 'two waits (exponential backoff), then give up');
   const info = aiErrorInfo(err);
   assert.equal(info.status, 503);
   assert.equal(info.body.details.retryAfterSeconds, 30);

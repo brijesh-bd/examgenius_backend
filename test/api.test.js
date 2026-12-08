@@ -551,6 +551,7 @@ const goodQ = {
   explanation: 'Because.',
   formula: 'W = R × T',
   steps: ['One.', 'Two.'],
+  finalAnswer: '8',
   concept: 'Rates add.',
   tip: 'Use LCM.',
   wrongReasons: ['a', 'b', '', 'd'],
@@ -635,6 +636,13 @@ const reg = async (mobile) =>
   (await strict('POST', '/auth/register', { name: `Student ${mobile}`, mobile, password: 'password123', targetExamId: 'ssc_cgl' })).body.token;
 const gen = (token, body = {}) =>
   strict('POST', '/questions/generate', { examId: 'ssc_cgl', topicIds: ['quant.percentage'], difficulty: 'hard', count: 5, ...body }, token);
+// Stored questions come first even for AI sets (unseen bank questions → no
+// AI call). Plan tests that need a real AI set use a topic with none stored.
+const aiTopics = [
+  'quant.average', 'quant.profit_loss', 'quant.simple_compound_interest', 'quant.mixtures_alligation', 'quant.mensuration',
+  'quant.algebra', 'quant.geometry', 'quant.trigonometry', 'quant.number_system', 'quant.simplification', 'quant.time_speed_distance', 'quant.time_work',
+];
+const freshAi = (extra = {}) => ({ source: 'ai', topicIds: [aiTopics.shift()], ...extra });
 
 test('bank source: stored questions only — never AI; repeats allowed; 409 when too few', async () => {
   const a = await reg('8000000001');
@@ -681,7 +689,7 @@ test('free: 2 sets/day in total, at most 1 of them AI', async () => {
   // 1 bank + 1 AI = allowed; a third set = DAILY_SETS.
   const t = await reg('8000000003');
   assert.equal((await gen(t)).status, 201);
-  assert.equal((await gen(t, { source: 'ai' })).status, 201);
+  assert.equal((await gen(t, freshAi())).status, 201);
   const third = await gen(t);
   assert.equal(third.status, 403);
   assert.equal(third.body.code, 'DAILY_SETS');
@@ -696,8 +704,8 @@ test('free: 2 sets/day in total, at most 1 of them AI', async () => {
 
   // 2 AI sets = not allowed (the second is refused, the first still counts).
   const u = await reg('8000000009');
-  assert.equal((await gen(u, { source: 'ai' })).status, 201);
-  const secondAi = await gen(u, { source: 'ai' });
+  assert.equal((await gen(u, freshAi())).status, 201);
+  const secondAi = await gen(u, freshAi());
   assert.equal(secondAi.status, 403);
   assert.equal(secondAi.body.code, 'DAILY_AI_SETS');
   // …but a bank set is still allowed (2 in total).
@@ -723,7 +731,7 @@ test('free: set size limit; legacy `fresh` = AI source; nothing counted when ref
   assert.equal((await strict('GET', '/subscription', undefined, t)).body.usageToday.sets, 2);
 
   const w = await reg('8000000011');
-  const legacy = await gen(w, { fresh: true });
+  const legacy = await gen(w, { fresh: true, topicIds: freshAi().topicIds });
   assert.equal(legacy.status, 201);
   assert.equal(legacy.body.questionSource, 'ai');
 });
@@ -736,7 +744,7 @@ test('a plan without AI credits: AI_NOT_IN_PLAN, no usage', async () => {
 
 test('duplicate taps: same requestKey → one set, counted once', async () => {
   const t = await reg('8000000012');
-  const body = { source: 'ai', requestKey: 'dup-key-0001' };
+  const body = freshAi({ requestKey: 'dup-key-0001' });
   const [x, y] = await Promise.all([gen(t, body), gen(t, body)]);
   assert.equal(x.status, 201);
   assert.equal(y.status, 201);
@@ -774,7 +782,7 @@ test('trial / Pro: up to 40 questions, no 2-set cap, AI sets without a separate 
   assert.equal((await strict('POST', '/subscription/trial', undefined, t)).status, 409);
 
   for (const count of [10, 20, 30, 40]) {
-    assert.equal((await gen(t, { source: 'ai', count })).status, 201, `${count} questions`);
+    assert.equal((await gen(t, freshAi({ count }))).status, 201, `${count} questions`);
   }
   assert.equal((await gen(t, { source: 'ai', count: 41 })).status, 400);
   const usage = (await strict('GET', '/subscription', undefined, t)).body;

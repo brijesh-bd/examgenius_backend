@@ -16,10 +16,11 @@ import { findExam, findLearningItem, getSyllabus, learningItems } from './examSe
 import { SYLLABUS_VERSION } from '../data/syllabus.js';
 import { subjectSuperseded } from '../data/syllabusTrees/index.js';
 import { RevisionStore, revisionText, subjectKind } from './quickRevision.js';
+import { stepTimer } from './aiLog.js';
 
 const Lang = z.enum(['en', 'hi']);
 
-export function registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, store, generator, notesQuota, categoryIds, jobs = null, leasePollMs = 2000, leaseWaitMs = 5 * 60_000 }) {
+export function registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, store, generator, notesQuota, categoryIds, jobs = null, leasePollMs = 2000, leaseWaitMs = 5 * 60_000, timingLog = null }) {
   function resolve(examId, itemId) {
     const exam = findExam(examId);
     if (!exam) throw httpError(404, 'Unknown exam');
@@ -173,7 +174,9 @@ export function registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, s
     }
     const key = RevisionStore.key({ itemId: meta.item.id, language: body.language, syllabusVersion: SYLLABUS_VERSION });
 
-    let doc = await store.current(key);
+    // Where the time goes (one `revision_generate` log line per request).
+    const timer = stepTimer();
+    let doc = await timer.step('lookup', () => store.current(key));
     let source = 'cache';
     if (!doc) {
       if (!inflight.has(key)) {
@@ -212,17 +215,19 @@ export function registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, s
         })();
         inflight.set(key, work);
         work.finally(() => inflight.delete(key)).catch(() => {});
-        const { saved, created } = await work;
+        const { saved, created } = await timer.step('generate', () => work);
         if (created) await notesQuota?.record(req.user._id, { topicId: meta.item.id, feature: 'revision' });
         doc = saved;
         source = created ? 'ai' : 'cache';
       } else {
-        doc = (await inflight.get(key)).saved;
+        // Another request is writing this chapter: wait for it (no second AI call).
+        doc = (await timer.step('joined', () => inflight.get(key))).saved;
       }
     }
     // Opening it adds it to My Library → Quick Revision (per student).
     await remember(req.user._id, meta, body.language);
     const p = (await store.progressFor(req.user._id, meta.exam.id, body.language)).find((x) => x.itemId === meta.item.id);
+    timer.done(timingLog, 'revision_generate', { outcome: 'ok', examId: meta.exam.id, itemId: meta.item.id, language: body.language, source });
     res.status(source === 'ai' ? 201 : 200).json({ ...publicCopy(doc, meta), source, outdated: false, bookmarked: Boolean(p?.bookmarked), revised: Boolean(p?.revised) });
   });
 

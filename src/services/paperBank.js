@@ -994,24 +994,29 @@ export function createPaperTopUp({ questionGenerator, bank, pools = null, examsO
     const ids = [];
     const topics = subject.topics;
     const scheme = schemeOf(exam.id);
-    try {
-      for (const [level, n] of splitByMix(count, mix)) {
-        for (let left = n; left > 0; left -= maxPerCall) {
-          const generated = await questionGenerator.generate({
-            exam: scheme ? { ...exam, scheme } : exam,
-            stage: null,
-            topics,
-            difficulty: level,
-            count: Math.min(left, maxPerCall),
-            language,
-          });
-          if (generated.isPreview || !generated.questions?.length) return ids;
-          const stored = await bank.add(generated.questions, {
-            examId: exam.id, language, model: generated.model ?? null, pools, examsOf, subjectOf: () => subject.id,
-          });
-          ids.push(...stored.map((q) => q.bankId));
-        }
+    // Every difficulty at once (the generator splits each into parallel
+    // batches); each level's questions are stored as soon as they arrive.
+    const level = async ([difficulty, n]) => {
+      for (let left = n; left > 0; left -= maxPerCall) {
+        const generated = await questionGenerator.generate({
+          exam: scheme ? { ...exam, scheme } : exam,
+          stage: null,
+          topics,
+          difficulty,
+          count: Math.min(left, maxPerCall),
+          language,
+        });
+        if (generated.isPreview || !generated.questions?.length) return;
+        const stored = await bank.add(generated.questions, {
+          examId: exam.id, language, model: generated.model ?? null, pools, examsOf, subjectOf: () => subject.id,
+        });
+        ids.push(...stored.map((q) => q.bankId));
       }
+    };
+    try {
+      const results = await Promise.allSettled(splitByMix(count, mix).filter(([, n]) => n > 0).map(level));
+      const failed = results.find((r) => r.status === 'rejected');
+      if (failed) throw failed.reason;
     } catch (err) {
       // Questions stored before the failure still count against the budget.
       throw Object.assign(err instanceof Error ? err : new Error(String(err)), { addedIds: ids });

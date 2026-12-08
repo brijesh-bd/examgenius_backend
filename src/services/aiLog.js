@@ -53,6 +53,90 @@ export function logAi(log, event, fields) {
   return line;
 }
 
+/**
+ * Where the time of one request goes, step by step (for the slow-path logs):
+ *   const t = stepTimer();
+ *   const seen = await t.step('seen', () => bank.seenBy(id));
+ *   t.done(log, 'practice_generate', { examId, outcome: 'ok' });
+ * → one line `{event, steps: {seen: 12, ai: 8300, …}, totalMs, slowest}`.
+ * Steps that run in parallel are timed separately (their sum can exceed totalMs).
+ */
+export function stepTimer(now = () => Date.now()) {
+  const t0 = now();
+  const steps = {};
+  return {
+    steps,
+    async step(name, fn) {
+      const s = now();
+      try {
+        return await fn();
+      } finally {
+        steps[name] = (steps[name] ?? 0) + (now() - s);
+      }
+    },
+    done(log, event, fields = {}) {
+      const slowest = Object.entries(steps).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+      return logAi(log, event, { ...fields, totalMs: now() - t0, steps, slowest });
+    },
+  };
+}
+
+/**
+ * The REAL Gemini error of a failed HTTP call, for the server console only
+ * (students see a short message): HTTP status, Gemini status, first line of
+ * its message, and for 429 the quota id, limit and suggested wait. Never the
+ * API key, the prompt or student data.
+ */
+export function logGeminiHttpError(log, { label = null, model, status, body }) {
+  const details = body?.error?.details ?? [];
+  const quota = details.find((d) => String(d?.['@type'] ?? '').endsWith('QuotaFailure'))?.violations?.[0];
+  const retry = details.find((d) => String(d?.['@type'] ?? '').endsWith('RetryInfo'))?.retryDelay;
+  const message = String(body?.error?.message ?? '').split('\n')[0].slice(0, 300);
+  const line =
+    `[gemini] ${label ? `${label} ` : ''}${model} HTTP ${status} ${body?.error?.status ?? ''}: ${message}` +
+    (quota ? ` | quota=${quota.quotaId ?? '?'} limit=${quota.quotaValue ?? '?'}` : '') +
+    (retry ? ` | retryAfter=${retry}` : '');
+  try {
+    (log?.error ?? console.error).call(log ?? console, line);
+  } catch {
+    // Logging must never break a generation.
+  }
+  return line;
+}
+
+/**
+ * How long to wait before trying the SAME model again after a 429, or null.
+ * Only a short, per-minute limit is worth waiting for (exponential backoff:
+ * 2 s, 4 s, 8 s … never less than Gemini's own retryDelay, at most 30 s);
+ * a used-up DAILY quota resets in hours, so the next model is tried instead.
+ */
+export function quotaBackoffMs(err, attempt, { maxAttempts = 2, capMs = 30_000 } = {}) {
+  if (!err?.quotaExhausted || attempt >= maxAttempts) return null;
+  const ids = (err.quota?.violations ?? []).map((v) => String(v.id ?? ''));
+  if (ids.some((id) => /PerDay/i.test(id))) return null;
+  // Wait only when the limit is KNOWN to be short: Gemini's own retryDelay
+  // (≤ cap) or a per-minute quota. Unknown → no wait (the next model is tried).
+  const after = err.retryAfterSeconds ?? err.quota?.retryAfterSeconds ?? null;
+  const perMinute = ids.some((id) => /PerMinute/i.test(id));
+  if (after == null && !perMinute) return null;
+  const suggested = (after ?? 0) * 1000;
+  if (suggested > capMs) return null;
+  return Math.min(capMs, Math.max(suggested, 2000 * 2 ** attempt));
+}
+
+/**
+ * A used-up DAILY quota (resets in hours): Gemini's quota id says "PerDay",
+ * or the suggested wait is longer than an hour. Per-minute limits are not.
+ */
+export function isDailyQuota(err) {
+  if (!err?.quotaExhausted) return false;
+  const ids = (err.quota?.violations ?? []).map((v) => String(v.id ?? ''));
+  if (ids.some((id) => /PerDay/i.test(id))) return true;
+  if (ids.some((id) => /PerMinute/i.test(id))) return false;
+  const after = err.retryAfterSeconds ?? err.quota?.retryAfterSeconds ?? null;
+  return after != null && after > 3600;
+}
+
 /** Fields describing a failed AI call (code, status, stage), from a tagged error. */
 export function errorFields(err) {
   if (!err) return {};

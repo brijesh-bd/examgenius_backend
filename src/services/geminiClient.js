@@ -1,6 +1,6 @@
 import { AiServiceError, GenerationError } from './questionGenerator.js';
 import { classifyFinish, classifyHttp } from './aiErrors.js';
-import { errorFields, logAi, tokenUsage } from './aiLog.js';
+import { errorFields, logAi, logGeminiHttpError, quotaBackoffMs, tokenUsage } from './aiLog.js';
 
 /**
  * Gemini JSON calls shared by the AI Study Notes generators.
@@ -110,6 +110,7 @@ export class GeminiJsonClient {
     const failed = [];
     const tried = new Set();
     for (const model of orderByQuota(models)) {
+      let quotaWaits = 0;
       for (let attempt = 1; attempt <= 2; attempt++) {
         try {
           stats.attempts++;
@@ -135,6 +136,16 @@ export class GeminiJsonClient {
           // Cut off (MAX_TOKENS) or blocked: another paid call would end the same way.
           if (err.code === 'AI_TRUNCATED' || err.code === 'AI_DECLINED') throw err;
           if (err.quotaExhausted) {
+            // A per-minute limit: wait a little and try this model again.
+            // (Waits do not use up the model's normal retry.)
+            const wait = quotaBackoffMs(err, quotaWaits);
+            if (wait != null) {
+              this.log.warn?.(`[${label}] ${model} rate-limited — retrying in ${wait}ms`);
+              quotaWaits++;
+              await this.sleep(wait);
+              attempt--;
+              continue;
+            }
             noteModelQuota(model, err);
             // A per-MODEL limit (e.g. free-tier requests per day per model):
             // the next model has its own allowance, so try it (no retry of
@@ -209,6 +220,7 @@ export class GeminiJsonClient {
 
 /** A failed Gemini HTTP response → a tagged error (same policy for normal and streamed calls). */
 function httpFailure(status, body, model, log) {
+  logGeminiHttpError(log, { model, status, body });
   return classifyHttp(status, body, { quota: status === 429 ? quotaInfo(body, model) : null, log });
 }
 
@@ -241,7 +253,7 @@ export async function streamJson(client, opts) {
   }
 }
 
-async function streamJsonInner(client, { models, label, systemPrompt, prompt, schema, temperature = 0.4, maxOutputTokens, validate, onText = () => {}, overloadRetriesMs }, stats) {
+async function streamJsonInner(client, { models, label, systemPrompt, prompt, schema, temperature = 0.4, maxOutputTokens, validate, onText = () => {}, overloadRetriesMs, signal = null }, stats) {
   let lastError = null;
   const failed = [];
   // Overloaded (503) / network errors before any output: wait and retry the
@@ -259,6 +271,7 @@ async function streamJsonInner(client, { models, label, systemPrompt, prompt, sc
   const limits = client.stream ?? { firstOutputMs: client.timeoutMs, idleMs: client.timeoutMs, deadlineMs: DEFAULT_STREAM_DEADLINE_MS };
   const deadlineAt = Date.now() + limits.deadlineMs;
   for (const model of order) {
+   let quotaWaits = 0;
    for (let attempt = 0; ; attempt++) {
     const started = Date.now();
     let text = '';
@@ -286,7 +299,16 @@ async function streamJsonInner(client, { models, label, systemPrompt, prompt, sc
           ? `no output for ${limits.idleMs}ms`
           : `timed out after ${limits.firstOutputMs}ms waiting for the first output`;
     arm(limits.firstOutputMs, 'first_output');
+    // The caller gave up (e.g. another part of the same notes failed): stop
+    // this stream at once instead of paying for output nobody will use.
+    const cancel = () => {
+      abortedBy = 'cancelled';
+      ctl.abort();
+    };
+    signal?.addEventListener('abort', cancel);
     try {
+      if (signal?.aborted) cancel();
+      if (abortedBy === 'cancelled') throw cancelledError();
       if (Date.now() >= deadlineAt) {
         abortedBy = 'deadline';
         throw tag(new AiServiceError(timeoutError(), true), { timedOut: true, deadline: true, code: 'AI_TIMEOUT' });
@@ -379,7 +401,9 @@ async function streamJsonInner(client, { models, label, systemPrompt, prompt, sc
       const value = validate ? validate(json) : json;
       if (failed.length) client.log.warn?.(`[${label}] stream result from ${model} after: ${failed.join('; ')}`);
       return { json: value, model, usage, ttfbMs, aiMs: Date.now() - started };
-    } catch (err) {
+    } catch (caught) {
+      const err = abortedBy === 'cancelled' ? cancelledError() : caught;
+      if (err.cancelled) throw err;
       lastError = err;
       tried.add(model);
       err.stage ??= validating ? 'validating' : text.length > 0 ? 'streaming' : 'before_output';
@@ -390,6 +414,14 @@ async function streamJsonInner(client, { models, label, systemPrompt, prompt, sc
       // Output already reached the student, or a content/validation problem: stop.
       if (text.length > 0 || err instanceof GenerationError && !err.empty) throw err;
       if (err.permanent || err.deadline) throw err;
+      // A per-minute 429 before any output: wait (exponential backoff) and retry this model.
+      const quotaWait = quotaBackoffMs(err, quotaWaits);
+      if (quotaWait != null && Date.now() + quotaWait < deadlineAt) {
+        client.log.warn?.(`[${label}] ${model} rate-limited — retrying in ${quotaWait}ms`);
+        quotaWaits++;
+        await client.sleep(quotaWait);
+        continue;
+      }
       noteModelQuota(model, err);
       if (err.transient) lastBusy = err;
       if (err.quotaExhausted && !(isPerModelQuota(err.quota) && model !== order.at(-1))) throw lastBusy ?? err;
@@ -402,6 +434,7 @@ async function streamJsonInner(client, { models, label, systemPrompt, prompt, sc
       // Nothing was produced: the next model may answer.
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
     }
     break;
    }
@@ -443,6 +476,11 @@ export function quotaInfo(body, model) {
 export function isPerModelQuota(quota) {
   const v = quota?.violations ?? [];
   return v.length > 0 && v.every((x) => x.dimensions?.model || /PerModel/i.test(x.id ?? ''));
+}
+
+/** A stream stopped on purpose by its caller (never retried, never shown to a student). */
+function cancelledError() {
+  return tag(new AiServiceError('cancelled by the caller', false), { cancelled: true, code: 'AI_CANCELLED' });
 }
 
 function tag(err, flags) {

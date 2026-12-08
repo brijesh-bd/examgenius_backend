@@ -164,13 +164,13 @@ export class QuestionBank {
     // hasLang() and nodeScope() are both $or conditions, so they go in $and.
     const base = { ...common, $and: [hasLang(language), ...nodeCond] };
     const perTopic = Math.ceil(count / topicIds.length);
-    const picked = [];
-    for (const topicId of topicIds) {
-      const rows = await this.bank
-        .aggregate([{ $match: { ...base, topicId } }, { $sample: { size: perTopic } }])
-        .toArray();
-      picked.push(...rows);
-    }
+    // One sample per topic, all at once (a subject mock has dozens of topics:
+    // one query after another added up to seconds).
+    const picked = (
+      await Promise.all(
+        topicIds.map((topicId) => this.bank.aggregate([{ $match: { ...base, topicId } }, { $sample: { size: perTopic } }]).toArray()),
+      )
+    ).flat();
     // Top up from any requested topic if some topics were thin.
     if (picked.length < count) {
       const have = picked.map((q) => q._id);
@@ -381,6 +381,9 @@ export class QuestionBank {
       if (known.some((k) => k.topicId === q.topicId && isNearDuplicate(q.question, k.texts[lang], { ...opts, visualB: k.v }))) return; // skipped, never saved
       const issues = qualityIssues(q, lang);
       if (q.validation?.status !== 'passed') issues.push('not_validated');
+      // Fallback (Flash-Lite) question: kept out of every pool until it is
+      // regenerated with the primary model (scripts/regenerate-needs-review.js).
+      if (q.needsReview) issues.push('lite_model');
       // Pool full: keep the question, but for admin review (never auto-approved past target).
       const k = `${q.topicId}|${q.difficulty}`;
       if (!issues.length && pools) {
@@ -395,7 +398,7 @@ export class QuestionBank {
         stage,
         textKey: keys[i],
         subjectId: q.subjectId ?? subjectOf(q.topicId),
-        status: issues.length ? 'pending' : 'approved',
+        status: q.needsReview ? 'needs_review' : issues.length ? 'pending' : 'approved',
         qualityIssues: issues,
         duplicateOf: null,
         reportCount: 0,
@@ -450,6 +453,13 @@ export class QuestionBank {
     return out;
   }
 
+  /** Approved questions of these topics this student has NOT met yet (mock tests: AI writes only the rest). */
+  eligibleUnseenCount({ topicIds, difficulty = null, language, seenIds = [], examId = null, stage = null }) {
+    const match = { source: 'ai', topicId: { $in: topicIds }, ...ELIGIBLE, ...scopeFilter({ examId, stage }), _id: { $nin: seenIds }, $and: [hasLang(language)] };
+    if (difficulty && difficulty !== 'mixed') match.difficulty = difficulty;
+    return this.bank.countDocuments(match);
+  }
+
   /**
    * [count] distinct approved questions: unseen first, then seen; difficulty
    * null = any level. Never returns duplicates (excludeIds grows as it picks).
@@ -492,21 +502,25 @@ export class QuestionBank {
   }
 
   /**
-   * Called after a student report: [threshold] distinct reports pull an
-   * approved question back to pending until an admin looks at it.
+   * Called after a student report: the question is hidden AT ONCE (status
+   * 'reported': no practice set or mock test picks it) until an admin
+   * approves it again or rejects it.
    */
-  async noteReport(id, reportCount, threshold = 3) {
-    const set = { reportCount };
-    await this.bank.updateOne({ _id: id }, { $set: set });
-    if (reportCount >= threshold) {
-      await this.bank.updateOne({ _id: id, status: 'approved' }, { $set: { status: 'pending' }, $addToSet: { qualityIssues: 'reported' } });
-    }
+  async noteReport(id, reportCount) {
+    await this.bank.updateOne({ _id: id }, { $set: { reportCount } });
+    await this.bank.updateOne(
+      { _id: id, status: { $nin: ['rejected', 'reported'] } },
+      { $set: { status: 'reported', reportedAt: new Date() }, $addToSet: { qualityIssues: 'reported' } },
+    );
   }
 }
 
 /** Eligible for shared mock tests: approved only (legacy rows need `npm run bank-moderation`). */
 export const ELIGIBLE = { status: 'approved' };
-const NOT_REJECTED = { status: { $ne: 'rejected' } };
+// Practice may still use pending questions; never rejected, reported (hidden
+// until an admin looks) or fallback-model ones waiting to be regenerated.
+export const HIDDEN_STATUSES = ['rejected', 'reported', 'needs_review'];
+const NOT_REJECTED = { status: { $nin: HIDDEN_STATUSES } };
 
 /**
  * Exam-wise isolation: only questions mapped to this exam (`examIds`). A stage
@@ -595,7 +609,7 @@ function bankDoc(q, { examId, language, model, now }) {
       fingerprint: fingerprint(language, q),
       source: 'ai',
       examId,
-      model: model ?? null,
+      model: q.model ?? model ?? null,
       topicId: q.topicId,
       nodeId: q.nodeId ?? null,
       validation: q.validation ?? null,
@@ -614,6 +628,7 @@ function bankDoc(q, { examId, language, model, now }) {
           : { status: 'pending', to: other, ...mode, ...(q.translationError ? { lastError: String(q.translationError).slice(0, 300) } : {}) },
       correctIndex: q.correctIndex,
       formula: q.formula ?? null,
+      finalAnswer: q.finalAnswer ?? null,
       // Chart / table data (only when the question has one; validated shape).
       ...(normalizeVisual(q.visual).visual ? { visual: normalizeVisual(q.visual).visual } : {}),
       createdAt: now,

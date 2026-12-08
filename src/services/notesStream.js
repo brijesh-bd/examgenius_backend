@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { logAi, tokenUsage } from './aiLog.js';
+import { isLiteModel } from './geminiClient.js';
 
-import { NOTE_SECTIONS } from './notesGenerator.js';
+import { NOTE_PARTS, NOTE_SECTIONS } from './notesGenerator.js';
 import { NotesCache } from './notesCache.js';
 
 /**
@@ -41,9 +42,13 @@ export function registerNotesStream(api, deps) {
 
   function startJob(cacheKey, exam, target, language, variant = 'standard', lease = null) {
     // listeners: { proto, send(event, data) }; blocks: every completed block so far (replayed to joiners).
-    const job = { listeners: new Set(), lastPartial: null, blocks: [], draft: null };
+    // progress: latest state of every parallel part (replayed to joiners).
+    const job = { listeners: new Set(), lastPartial: null, blocks: [], draft: null, progress: null };
     const each = (proto, event, data) => {
       for (const l of job.listeners) if ((l.proto >= 2) === (proto >= 2)) l.send(event, data);
+    };
+    const all = (event, data) => {
+      for (const l of job.listeners) l.send(event, data);
     };
     job.promise = (async () => {
       // Start on the next tick, after the starting request attached its listener.
@@ -79,10 +84,21 @@ export function registerNotesStream(api, deps) {
               job.draft = draft;
               each(2, 'draft', draft);
             },
-            onReset: () => {
-              job.blocks = [];
-              job.draft = null;
+            onReset: (which) => {
+              // One parallel part restarts: drop only its blocks, then resend
+              // the rest (clients clear everything on `reset`).
+              const keys = which?.keys ?? null;
+              job.blocks = keys ? job.blocks.filter((b) => !keys.includes(b.key)).map((b, seq) => ({ ...b, seq })) : [];
+              if (!keys || keys.includes('explanation')) job.draft = null;
               each(2, 'reset', {});
+              for (const b of job.blocks) each(2, 'block', b);
+              if (job.draft) each(2, 'draft', job.draft);
+            },
+            // Parallel parts: which one is writing / done / retrying.
+            onProgress: (p) => {
+              const parts = { ...(job.progress?.parts ?? Object.fromEntries(NOTE_PARTS.map((x) => [x.id, 'waiting']))), [p.part]: p.state };
+              job.progress = { part: p.part, state: p.state, done: p.done, total: p.total, parts };
+              all('progress', job.progress);
             },
           },
         );
@@ -93,7 +109,11 @@ export function registerNotesStream(api, deps) {
         // A failed cache write never throws the generated (paid) notes away:
         // the student's own copy is still saved below.
         let cached = false;
-        if (notesCache && variant === 'standard') {
+        // Fallback (Flash-Lite) notes are never kept in the shared cache: the
+        // next student gets notes from the primary model instead.
+        const lite = [r.model].flat().some((m) => m && isLiteModel(String(m)));
+        if (lite) log.warn?.(`[notes-stream] ${cacheKey}: written by ${r.model} — not cached`);
+        if (notesCache && variant === 'standard' && !lite) {
           cached = await notesCache.put(cacheKey, {
             examId: exam.id,
             targetId: target.targetId,
@@ -209,7 +229,7 @@ export function registerNotesStream(api, deps) {
       logAi(log, 'notes_stream', {
         outcome: 'ok', source, proto, examId: exam.id, targetId: target.targetId, language, variant,
         saved: true, clientConnected: !closed, totalMs: timing.totalMs, aiMs: timing.aiMs, firstOutputMs: timing.ttfbMs,
-        dbMs: timing.dbMs, tokens: tokenUsage(usage),
+        dbMs: timing.dbMs, tokens: tokenUsage(usage), parts: timing.parts,
       });
       const u = usage ?? {};
       log.log?.(
@@ -257,6 +277,7 @@ export function registerNotesStream(api, deps) {
         job = startJob(cacheKey, variant === 'standard' ? NotesCache.familyExam(exam) : exam, target, language, variant, lease);
       }
       send('status', { stage: 'generating', joined });
+      if (job.progress) send('progress', job.progress);
       // Joining late / reconnecting: everything written so far, in order.
       if (proto >= 2) {
         for (const b of job.blocks) send('block', b);
@@ -272,6 +293,8 @@ export function registerNotesStream(api, deps) {
       }
       timing.aiMs = result.aiMs;
       timing.ttfbMs = result.ttfbMs;
+      // Parallel parts: time, first output and model of each (the slowest sets the total).
+      if (result.parts) timing.parts = result.parts;
       timing.dbMs += result.cacheWriteMs ?? 0;
 
       send('status', { stage: 'saving' });

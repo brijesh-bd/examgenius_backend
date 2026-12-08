@@ -35,6 +35,13 @@ export const config = {
   // Set JWT_SECRET in .env to keep students logged in across restarts.
   jwtSecret: env.JWT_SECRET || crypto.randomBytes(32).toString('hex'),
   jwtExpiresIn: env.JWT_EXPIRES_IN ?? '30d',
+  web: {
+    // Browser origins allowed to call the API (comma separated, exact match, no "*").
+    // Dev default: the Angular dev server. Production: set CORS_ORIGINS explicitly.
+    corsOrigins: list(env.CORS_ORIGINS, isProduction ? '' : 'http://localhost:4200,http://127.0.0.1:4200'),
+    // Reverse proxies in front of Node (Nginx = 1). 0 = none.
+    trustProxyHops: Number(env.TRUST_PROXY_HOPS ?? 0),
+  },
   mongo: {
     uri: env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017',
     db: env.MONGODB_DB ?? 'examgenius',
@@ -73,6 +80,21 @@ export const config = {
       idleMs: Number(env.AI_STREAM_IDLE_MS ?? 60_000),
       deadlineMs: Number(env.AI_STREAM_DEADLINE_MS ?? 480_000),
     },
+    // Streamed study notes as parallel parts (concept, facts, tricks, examples):
+    // ~as long as the longest part instead of all of them. Uses 4 requests per
+    // notes instead of 1 (matters on a per-request quota). false = one request.
+    // Only .env decides: NOTES_PARALLEL=true after billing is on, false on the free tier.
+    notesParallel: /^(1|true|yes|on)$/i.test(String(env.NOTES_PARALLEL ?? 'true').trim()),
+    // Question sets: one request per batch of this many questions, batches in
+    // parallel (a 40-question set = 4 short requests instead of 1 long one).
+    questionBatchSize: Math.max(1, Number(env.AI_QUESTION_BATCH ?? 10)),
+    // Most AI requests in flight at once on this server (question batches of
+    // all students; notes parts per generation). Low on purpose: Gemini's
+    // per-minute limits answer 429 when too many requests start together.
+    aiParallelCalls: Math.max(1, Number(env.AI_PARALLEL_CALLS ?? 3)),
+    // Student mock tests: when the approved bank is short, write at most this
+    // many missing questions with AI (0 = never; the test then needs the bank).
+    mockAiTopUpMax: Math.max(0, Number(env.MOCK_AI_TOPUP_MAX ?? 30)),
     // When every model fails, serve labelled sample questions instead of an error.
     fallbackToSamples: (env.AI_FALLBACK_TO_SAMPLES ?? 'true') === 'true',
     // Hard cap per request (any plan); plan limits below are usually lower.

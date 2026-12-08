@@ -173,11 +173,35 @@ test('generate: full pool → stored questions, no AI call; partial → AI write
   assert.equal(ai.calls.length, 0, 'no AI call when the pool is full');
   assert.equal(r.body.questions.length, 4);
 
+  // 4 of the 8 stored are still unseen: they come first; the AI writes only the other 2.
   await pools.setConfig(`topic:${topic}`, { capacity: 7 }, 'admin');
-  r = await call('POST', '/questions/generate', { examId: 'ssc_cgl', topicIds: [topic], difficulty: 'medium', count: 4, language: 'en', source: 'ai' }, token);
+  r = await call('POST', '/questions/generate', { examId: 'ssc_cgl', topicIds: [topic], difficulty: 'medium', count: 6, language: 'en', source: 'ai' }, token);
   assert.equal(r.status, 201, JSON.stringify(r.body));
   assert.deepEqual(ai.calls, [{ difficulty: 'medium', count: 2, stage: null }]);
-  assert.equal(r.body.questions.length, 4);
+  assert.equal(r.body.questions.length, 6);
+  assert.equal(new Set(r.body.questions.map((x) => x.question)).size, 6, 'no question twice');
+});
+
+test('generate: unseen stored questions first — the AI writes only the shortfall; a covered set makes no AI call', async () => {
+  const token = await register('9876500009');
+  const topic = quant.topics[5].id;
+  // No capacity target: only "unseen first" decides.
+  await bank.add(Array.from({ length: 3 }, () => q(topic, 'easy')), {
+    examId: 'ssc_cgl', language: 'en', pools, subjectOf: () => 'quant', examsOf: examsForTopic,
+  });
+  ai.calls.length = 0;
+  let r = await call('POST', '/questions/generate', { examId: 'ssc_cgl', topicIds: [topic], difficulty: 'easy', count: 5, language: 'en', source: 'ai' }, token);
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.deepEqual(ai.calls.map((c) => c.count), [2], '3 stored + 2 new');
+  assert.equal(r.body.questions.length, 5);
+
+  // Another student: all 5 are unseen for them → no AI call at all.
+  const other = await register('9876500010');
+  ai.calls.length = 0;
+  r = await call('POST', '/questions/generate', { examId: 'ssc_cgl', topicIds: [topic], difficulty: 'easy', count: 5, language: 'en', source: 'ai' }, other);
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(ai.calls.length, 0, 'the pool covered the set');
+  assert.equal(r.body.questionSource, 'bank');
 });
 
 test('generate: Mixed splits AI calls by distribution; stage is validated', async () => {

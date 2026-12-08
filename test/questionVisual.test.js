@@ -49,6 +49,7 @@ const diQuestion = (topicId, visual = VISUALS.bar, extra = {}) => ({
   correctIndex: 0,
   explanation: 'Sales went from 120 to 180, a rise of 60, which is 50% of 120.',
   steps: ['Rise = 180 - 120 = 60', '60 / 120 × 100 = 50%'],
+  finalAnswer: '50',
   concept: 'Percentage change',
   tip: 'Divide by the base year.',
   wrongReasons: ['', 'Divided by 150', 'Guess', 'Divided by 100'],
@@ -134,7 +135,7 @@ test('references to a missing graph are caught; ordinary words are not', () => {
 
 test('AI output: valid DI kept with canonical data, missing-data and broken charts dropped, normal questions untouched', () => {
   const topics = [{ id: 't1', name: 'DI', subjectName: 'Quant' }];
-  const normal = { ...diQuestion('t1'), question: 'What is 15% of 200?', options: ['30', '25', '35', '20'], explanation: '15% of 200 = 30.', steps: ['200 × 0.15 = 30'] };
+  const normal = { ...diQuestion('t1'), question: 'What is 15% of 200?', options: ['30', '25', '35', '20'], explanation: '15% of 200 = 30.', steps: ['200 × 0.15 = 30'], finalAnswer: '30' };
   delete normal.visual;
   const noData = { ...diQuestion('t1'), question: 'According to the given pie chart, what is the share of food?' };
   delete noData.visual;
@@ -204,7 +205,7 @@ const fakeAi = {
     const t = topics[0];
     const raw = [
       diQuestion(t.id, VISUALS.bar),
-      diQuestion(t.id, VISUALS.data_table, { question: 'Refer to the table. What were total exports in 2024?', options: ['830', '820', '760', '810'], explanation: 'Rice 520 + Wheat 310 = 830.', steps: ['520 + 310 = 830'] }),
+      diQuestion(t.id, VISUALS.data_table, { question: 'Refer to the table. What were total exports in 2024?', options: ['830', '820', '760', '810'], explanation: 'Rice 520 + Wheat 310 = 830.', steps: ['520 + 310 = 830'], finalAnswer: '830' }),
     ].slice(0, count);
     const kept = filterQuestions(raw, topics);
     generated.push(...kept);
@@ -321,6 +322,7 @@ test('mock papers: chart data survives bank → paper → attempt → review; no
           options: [`${data[3] - data[0]}`, `${data[3] - data[0] + 7}`, `${data[3] - data[0] - 7}`, `${data[3] - data[0] + 13}`],
           explanation: `${data[3]} - ${data[0]} = ${data[3] - data[0]}.`,
           steps: [`${data[3]} - ${data[0]} = ${data[3] - data[0]}`],
+          finalAnswer: `${data[3] - data[0]}`,
         }));
       } else {
         qs.push({ topicId, difficulty: level, validation: { status: 'passed' }, question: `Plain question ${k}?`, options: [`one ${k}`, `two ${k}`, `three ${k}`, `four ${k}`], correctIndex: i % 4, explanation: `Because ${k}.` });
