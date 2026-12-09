@@ -833,7 +833,10 @@ export const IT_LEGACY = {
 /** Old nodes deliberately left for a later batch (C programming → Programming Languages, 3a-2). */
 export const IT_DEFERRED = ['pk.programming_ds', 'pk.programming_ds.c_programming'];
 /** pk chapters superseded once batch 1 ships (programming_ds waits for 3a-2). */
-export const IT_SUPERSEDES = { operating_systems: 'os', dbms: 'db', algorithms: 'al' };
+// Empty since 2026-12-09: pk.algorithms, pk.operating_systems and pk.dbms are full
+// subjects again, and the dedicated `al` / `os` / `db` subjects are superseded by them
+// instead (see bankExams.js).
+export const IT_SUPERSEDES = {};
 
 const chaptersOf = (text) => [...text.matchAll(/^C ([a-z0-9_]+) \|/gm)].map((m) => m[1]);
 /** The dedicated IT subjects: subject id, prefix, tree text, chapter slugs. */

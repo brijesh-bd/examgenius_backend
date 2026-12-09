@@ -37,7 +37,9 @@ test('Professional Knowledge only for the IT officer exams; complete GATE CS sec
   const chapters = pk.chapters('ibps_so_it').map((c) => c.slug);
   // Computer Networks moved to its own subject (cn): hidden from SO IT navigation, still applicable by id.
   // Moved to dedicated subjects (hidden from SO IT navigation, still applicable by id).
-  const moved = ['computer_networks', 'operating_systems', 'dbms', 'algorithms'];
+  // Algorithms came back to Professional Knowledge (2026-12-09; the al subject is superseded instead).
+  // Algorithms, OS and DBMS came back to Professional Knowledge (2026-12-09; al / os / db superseded instead).
+  const moved = ['computer_networks'];
   assert.deepEqual(chapters, [...GATE_CHAPTERS, ...BANKING_IT_CHAPTERS].filter((c) => !moved.includes(c)));
   assert.equal(pk.supersededBy('ibps_so_it', 'pk.computer_networks'), 'cn');
   assert.deepEqual(pk.childIds('ibps_so_it', 'pk').map((id) => pk.getNode(id).slug), [...GATE_CHAPTERS, ...BANKING_IT_CHAPTERS]);
@@ -88,13 +90,15 @@ test('official figures match the notifications; nothing marked official below a 
   // RRB Scale-II prints no table: not verified, everything draft.
   assert.equal(BANK_PATTERNS.ibps_rrb_so_it.verified, false);
   const pk = syllabusFor('ibps_rrb_so_it', 'professional_it');
-  assert.equal(pk.status('ibps_rrb_so_it', 'pk.dbms'), 'draft');
+  assert.equal(pk.status('ibps_rrb_so_it', 'pk.cloud_computing'), 'draft');
   // Chapters are recommended coverage (IBPS/SBI print no topics), each with its notice as source.
   for (const e of BANK.filter((x) => x !== 'ibps_rrb_so_it')) {
     for (const chapters of Object.values(BANK_EXAM_SYLLABUS[e].subjects)) {
       for (const entry of Object.values(chapters)) {
         assert.equal(entry.status, 'supplementary');
-        assert.ok(entry.sources.every((s) => BANK_SOURCES[s]?.type === 'official'));
+        assert.ok(entry.sources.some((s) => BANK_SOURCES[s]?.type === 'official'));
+        // Only extra sources allowed: previous papers / GATE CS (Professional Knowledge), never counted as official.
+        assert.ok(entry.sources.every((s) => BANK_SOURCES[s]?.type === 'official' || ['pyq_ibps_it', 'gate_cs_2026'].includes(s)));
       }
     }
   }

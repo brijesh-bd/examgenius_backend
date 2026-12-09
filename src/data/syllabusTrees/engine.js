@@ -21,6 +21,7 @@ import { topicIndex } from '../../services/examService.js';
  * A node belongs to an exam only through its chapter's entry (and `topics`).
  */
 export const STATUSES = ['official', 'supplementary', 'unverified', 'draft'];
+export const PRIORITIES = ['very_high', 'high', 'medium', 'normal'];
 const TYPES = { C: 'chapter', T: 'topic', S: 'subtopic', M: 'concept' };
 const DEPTH = { chapter: 0, topic: 1, subtopic: 2, concept: 3 };
 const norm = (s) => String(s).toLowerCase().normalize('NFC').replace(/\s+/g, ' ').trim();
@@ -68,8 +69,12 @@ export class TreeSyllabus {
    * extendTree). They are flagged `added`; under a verifiedAll (official)
    * mapping they are 'supplementary', never 'official'.
    */
-  constructor({ syllabusId, prefix, subjectId, text, mapping, difficulty = {}, additions = null, retired = {}, statusCap = {}, topicScope = null }) {
+  constructor({ syllabusId, prefix, subjectId, text, mapping, difficulty = {}, additions = null, retired = {}, statusCap = {}, topicScope = null, priority = {}, testDefaults = {} }) {
     Object.assign(this, { syllabusId, prefix, subjectId, mapping, difficultyByExam: difficulty });
+    // priority: slugPath → very_high|high|medium|normal (exam weight shown to students).
+    this.priority = new Map(Object.entries(priority).map(([k, v]) => [`${prefix}.${k}`, v]));
+    // testDefaults: chapterSlug → { count, levels, marking } for that chapter's test.
+    this.testDefaults = testDefaults;
     // retired: slugPath → replacement slugPath. Retired nodes keep their ids and
     // still resolve (old notes, progress, links) but leave navigation/search.
     this.retired = new Map(Object.entries(retired).map(([k, v]) => [`${prefix}.${k}`, v ? `${prefix}.${v}` : null]));
@@ -265,6 +270,9 @@ export class TreeSyllabus {
     };
     if (n.patterns.length) out.questionPatterns = n.patterns;
     if (n.added) out.added = true; // detail added below the verified source text
+    const priority = this.priority.get(n.nodeId);
+    if (priority) out.priority = priority;
+    if (n.nodeType === 'chapter' && this.testDefaults[n.slug]) out.testDefaults = this.testDefaults[n.slug];
     const superseded = this.supersededBy(examId, n.nodeId);
     if (superseded) out.supersededBy = superseded;
     if (this.isRetired(n.nodeId)) {
@@ -337,6 +345,19 @@ export class TreeSyllabus {
       if (to && (!this.nodes.has(to) || this.isRetired(to))) problems.push(`${id}: replacedBy ${to} is not a live node`);
     }
     for (const id of this.statusCap.keys()) if (!this.nodes.has(id)) problems.push(`statusCap unknown node ${id}`);
+    for (const [id, p] of this.priority) {
+      if (!this.nodes.has(id)) problems.push(`priority unknown node ${id}`);
+      if (!PRIORITIES.includes(p)) problems.push(`${id}: bad priority ${p}`);
+    }
+    // A parent with any prioritised child must give every live child a priority.
+    for (const parentId of new Set([...this.priority.keys()].map((id) => this.getNode(id)?.parentId).filter(Boolean))) {
+      for (const c of this.children.get(parentId) ?? []) if (!this.retired.has(c) && !this.priority.has(c)) problems.push(`${c}: missing priority`);
+    }
+    for (const [slug, d] of Object.entries(this.testDefaults)) {
+      if (!this.nodes.has(`${this.prefix}.${slug}`)) problems.push(`testDefaults unknown chapter ${slug}`);
+      const sum = Object.values(d.levels ?? {}).reduce((a, n) => a + n, 0);
+      if (d.levels && sum !== d.count) problems.push(`${slug}: testDefaults levels add up to ${sum}, not ${d.count}`);
+    }
     for (const [examId, chapters] of Object.entries(this.mapping)) {
       for (const slug of Object.keys(chapters)) {
         for (const t of this.topicScope?.(examId, slug) ?? []) {

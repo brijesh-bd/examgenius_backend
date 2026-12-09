@@ -1,9 +1,11 @@
 // Stage 1: dedicated Computer Networks subject (cn), legacy pk.computer_networks kept.
+// Since 2026-12-09 pk.computer_networks is the full 17-chapter subject again and the
+// dedicated cn subject is superseded by it (hidden, ids still resolve).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createApp } from '../src/app.js';
-import { SYLLABI, crossLinks, legacySources, legacyTargets, syllabusFor, syllabusOfNode, validateAll } from '../src/data/syllabusTrees/index.js';
+import { SYLLABI, crossLinks, subjectSuperseded, legacySources, legacyTargets, syllabusFor, syllabusOfNode, validateAll } from '../src/data/syllabusTrees/index.js';
 import { CN_CHAPTERS, CN_CROSS_LINKS, CN_LEGACY } from '../src/data/syllabusTrees/computerNetworks.js';
 import { getSyllabus } from '../src/services/examService.js';
 import { subjectKind } from '../src/services/quickRevision.js';
@@ -33,7 +35,7 @@ test('structure: exactly 12 chapters → topics → subtopics; every subtopic is
   for (const s of of('subtopic')) assert.equal(kids(s.nodeId).length, 0, `${s.nodeId} is a leaf`);
   assert.equal(of('concept').length, 0);
   assert.deepEqual([of('topic').length, of('subtopic').length], [70, 315]);
-  const leaves = cn.chapters(SO).flatMap((c) => cn.leafIds(SO, c.nodeId));
+  const leaves = cn.chapters(SO, { includeSuperseded: true }).flatMap((c) => cn.leafIds(SO, c.nodeId));
   assert.equal(leaves.length, 315, 'every subtopic is a selectable leaf for IBPS SO IT');
   assert.ok(leaves.every((id) => cn.getNode(id).nodeType === 'subtopic'));
 });
@@ -67,55 +69,49 @@ test('coverage: the agreed key Computer Networks topics are present', () => {
 });
 
 test('exam mapping: IBPS SO IT supplementary (ibps_spl_xv), RRB SO IT draft, nothing official, no other exam', () => {
-  for (const c of cn.chapters(SO)) {
+  for (const c of cn.chapters(SO, { includeSuperseded: true })) {
     assert.equal(cn.status(SO, c.nodeId), 'supplementary');
     assert.deepEqual(cn.sources(SO, c.nodeId), ['ibps_spl_xv']);
     for (const id of cn.leafIds(SO, c.nodeId)) assert.equal(cn.status(SO, id), 'supplementary');
   }
   for (const n of nodes) assert.notEqual(cn.status(SO, n.nodeId), 'official');
-  assert.equal(cn.chapters(RRB).length, 12);
+  assert.equal(cn.chapters(RRB, { includeSuperseded: true }).length, 12);
   for (const n of nodes) assert.equal(cn.status(RRB, n.nodeId), 'draft');
   assert.deepEqual(cn.examIds().sort(), [RRB, SO].sort());
   assert.equal(syllabusFor('ibps_po', 'computer_networks'), null);
   assert.equal(syllabusFor('ssc_cgl', 'computer_networks'), null);
-  // Listed as a subject of both IT exams (flat syllabus), one flat topic per chapter.
+  // Superseded by pk.computer_networks: no longer listed on the exam page.
   for (const e of [SO, RRB]) {
-    const s = getSyllabus(e).subjects.find((x) => x.id === 'computer_networks');
-    assert.ok(s, e);
-    assert.deepEqual(s.topics.map((t) => t.id), CN_CHAPTERS.map((c) => `computer_networks.${c}`));
+    assert.equal(subjectSuperseded(e, 'computer_networks'), true, e);
+    assert.equal(getSyllabus(e).subjects.find((x) => x.id === 'computer_networks'), undefined, e);
+    for (const c of cn.chapters(e, { includeSuperseded: true })) assert.equal(cn.supersededBy(e, c.nodeId), 'pk');
   }
   assert.equal(subjectKind({ id: 'computer_networks', name: 'Computer Networks' }), 'computer', 'Quick Revision format');
 });
 
-test('legacy chapter: hidden from IBPS SO IT navigation and search, still resolves by id; RRB unchanged', () => {
-  assert.ok(!pk.chapters(SO).some((c) => c.slug === 'computer_networks'), 'no duplicate in navigation');
-  // Superseded in SO IT navigation: Computer Networks (Stage 1) and OS / DBMS / Algorithms (Stage 3a-1).
-  assert.equal(pk.chapters(SO).length, pk.childIds(SO, 'pk').length - 4);
-  assert.deepEqual(pk.childIds(SO, 'pk').filter((id) => pk.supersededBy(SO, id)).sort(), ['pk.algorithms', 'pk.computer_networks', 'pk.dbms', 'pk.operating_systems']);
-  assert.ok(!pk.search(SO, 'Subnetting').some((h) => h.nodeId.startsWith('pk.computer_networks')));
-  assert.ok(cn.search(SO, 'Subnetting').some((h) => h.nodeId.startsWith('cn.network_layer.subnetting')));
-  for (const id of Object.keys(CN_LEGACY)) {
-    assert.ok(pk.getNode(id), id);
-    assert.equal(pk.isApplicable(SO, id), true, `${id} still applicable (notes / progress / questions)`);
-    assert.equal(syllabusOfNode(id, SO), pk);
+test('pk.computer_networks shown once in both exams; old pk and cn ids still resolve', () => {
+  for (const e of [SO, RRB]) {
+    assert.equal(pk.chapters(e).filter((c) => c.slug === 'computer_networks').length, 1, e);
+    assert.equal(pk.supersededBy(e, 'pk.computer_networks'), null);
+    assert.deepEqual(pk.childIds(e, 'pk').filter((id) => pk.supersededBy(e, id)), []);
+    for (const id of Object.keys(CN_LEGACY)) {
+      assert.ok(pk.getNode(id), id);
+      assert.equal(pk.isApplicable(e, id), true, `${id} still applicable (notes / progress / questions)`);
+      assert.equal(syllabusOfNode(id, e), pk);
+    }
+    const leaf = cn.leafIds(e, cn.chapters(e, { includeSuperseded: true })[0].nodeId)[0];
+    assert.ok(cn.isApplicable(e, leaf), 'cn ids still resolve');
   }
-  assert.equal(pk.supersededBy(SO, 'pk.computer_networks.network_layer.ipv4'), 'cn');
-  assert.equal(pk.publicNode(SO, pk.getNode('pk.computer_networks')).supersededBy, 'cn');
-  assert.equal(pk.tree(SO, 'pk.computer_networks')[0].children.length, 5, 'direct access to the old sub-tree');
+  assert.ok(pk.search(SO, 'Subnetting').some((h) => h.nodeId.startsWith('pk.computer_networks')));
+  assert.equal(pk.tree(SO, 'pk.computer_networks')[0].children.length, 17);
   const r = pk.resolve(SO, ['pk.computer_networks.network_layer.subnetting']);
-  assert.deepEqual([r.invalid, r.conceptIds], [[], ['pk.computer_networks.network_layer.subnetting']]);
-  // Status of the old chapter is unchanged.
+  assert.deepEqual(r.invalid, []);
   assert.equal(pk.status(SO, 'pk.computer_networks'), 'supplementary');
-  assert.deepEqual(pk.sources(SO, 'pk.computer_networks'), ['ibps_spl_xv']);
-  // RRB SO IT keeps the old chapter visible (only IBPS SO IT was asked to hide it).
-  assert.equal(pk.supersededBy(RRB, 'pk.computer_networks'), null);
-  assert.ok(pk.chapters(RRB).some((c) => c.slug === 'computer_networks'));
-  assert.equal(pk.status(RRB, 'pk.computer_networks'), 'draft');
+  assert.equal(pk.status(RRB, 'pk.computer_networks'), 'supplementary');
 });
 
 test('old → new lookup: every old node mapped, every target exists; cross-link kept in place', () => {
-  const oldIds = [...pk.nodes.keys()].filter((id) => id.startsWith('pk.computer_networks'));
-  assert.deepEqual(oldIds.filter((id) => !CN_LEGACY[id]), []);
+  for (const id of Object.keys(CN_LEGACY)) assert.ok(pk.getNode(id), id);
   for (const [from, m] of Object.entries(CN_LEGACY)) {
     assert.ok(['exact', 'partial'].includes(m.match), from);
     for (const to of m.to) assert.ok(to === 'cn' || cn.getNode(to), `${from} → ${to}`);
@@ -160,8 +156,7 @@ const get = async (p) => {
 test('API: subjects, tree, old-id access and lookup endpoint', async () => {
   const subjects = await get(`/syllabus/${SO}/subjects`);
   assert.equal(subjects.status, 200);
-  const s = subjects.body.subjects.find((x) => x.id === 'computer_networks');
-  assert.deepEqual([s.hasTree, s.chapterCount, s.conceptCount], [true, 12, 315]);
+  assert.equal(subjects.body.subjects.find((x) => x.id === 'computer_networks'), undefined, 'superseded by pk');
 
   const tree = await get(`/syllabus/${SO}/computer_networks/tree`);
   assert.equal(tree.status, 200);
@@ -170,10 +165,10 @@ test('API: subjects, tree, old-id access and lookup endpoint', async () => {
   assert.equal(tree.body.nodes[0].children[0].children[0].titleHi, 'कंप्यूटर नेटवर्क की परिभाषा');
 
   const pkTree = await get(`/syllabus/${SO}/professional_it/tree`);
-  assert.ok(!pkTree.body.nodes.some((n) => n.nodeId === 'pk.computer_networks'));
+  assert.ok(pkTree.body.nodes.some((n) => n.nodeId === 'pk.computer_networks'));
   const old = await get(`/syllabus/${SO}/professional_it/tree?nodeId=pk.computer_networks.network_layer`);
   assert.equal(old.status, 200, 'old id still opens');
-  assert.equal(old.body.nodes[0].supersededBy, 'cn');
+  assert.ok(!old.body.nodes[0].supersededBy);
 
   const lookup = await get('/syllabus/legacy/pk.computer_networks.data_link.mac');
   assert.deepEqual([lookup.status, lookup.body.targets, lookup.body.match], [200, ['cn.mac_ethernet.multiple_access'], 'exact']);

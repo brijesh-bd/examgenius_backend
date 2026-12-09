@@ -182,6 +182,16 @@ const _professionalIt = _subject('professional_it', 'Professional Knowledge (IT)
   'software_engineering': 'Software Engineering',
   'web_technology': 'Web Technology',
   'security': 'Information Security',
+  // Practice / chapter-test topic of the pk.digital_logic tree chapter (2026-12-09).
+  'digital_logic': 'Digital Logic',
+  // Practice / chapter-test topic of the pk.coa tree chapter (2026-12-09).
+  'coa': 'Computer Organization and Architecture',
+  // Practice / chapter-test topic of the pk.algorithms tree chapter (2026-12-09).
+  'algorithms': 'Algorithms',
+  // Practice / chapter-test topic of the pk.theory_of_computation tree chapter (2026-12-09).
+  'theory_of_computation': 'Theory of Computation',
+  // Practice / chapter-test topic of the pk.compiler_design tree chapter (2026-12-09).
+  'compiler_design': 'Compiler Design',
 });
 
 // Dedicated Computer Networks subject: one flat topic per tree chapter

@@ -16,6 +16,7 @@ import { resolvePattern } from './paperBank.js';
 import { inLanguage, languageViolations } from './questionBank.js';
 import { subjectNameIn, topicNameIn } from './localNames.js';
 import { languageModeOf } from '../data/subjectLanguage.js';
+import { chapterTestDefaults } from '../data/syllabusTrees/index.js';
 import { logAi, stepTimer } from './aiLog.js';
 
 export const MOCK_KINDS = ['full', 'subject', 'chapter', 'custom'];
@@ -119,10 +120,10 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
    * Picks [count] distinct questions for [topicIds]: the level plan first,
    * then any level for a mixed test that is short on one level.
    */
-  async function pickFor({ topicIds, difficulty, language, count, excludeIds, seenIds, examId = null, budget = undefined }) {
+  async function pickFor({ topicIds, difficulty, language, count, excludeIds, seenIds, examId = null, budget = undefined, mix = MIXED_DISTRIBUTION }) {
     const picked = [];
     const exclude = () => [...excludeIds, ...picked.map((q) => q.bankId)];
-    for (const [level, n] of levelPlan(difficulty, count)) {
+    for (const [level, n] of levelPlan(difficulty, count, mix)) {
       picked.push(...(await bank.pickEligible({ topicIds, difficulty: level, language, count: n, excludeIds: exclude(), seenIds, examId, budget })));
     }
     if (difficulty === 'mixed' && picked.length < count) {
@@ -431,7 +432,13 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
         if (topicIds.length === 0) throw httpError(400, 'Select at least one subject or chapter');
       }
       if (topicIds.some((id) => !topicInfo.has(id))) throw httpError(400, 'Unknown chapter for this exam');
-      const count = body.count ?? 25;
+      // A chapter with its own test defaults (e.g. Digital Logic: 40 = 10/15/15, +1/−0.25).
+      const defaults = body.kind === 'chapter' && topicIds.length === 1 ? chapterTestDefaults(exam.id, topicIds[0]) : null;
+      const mix = defaults?.levels
+        ? Object.fromEntries(Object.entries(defaults.levels).map(([k, n]) => [k, n / defaults.count]))
+        : MIXED_DISTRIBUTION;
+      const markingOf = (sid) => defaults?.marking ?? subjectMarking(exam, sid) ?? practiceMarking;
+      const count = body.count ?? defaults?.count ?? 25;
       // Too few NEW questions: the AI writes the shortfall first (per subject, in parallel).
       const bySubjectIds = new Map();
       for (const id of topicIds) {
@@ -468,10 +475,9 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
       let remaining = target;
       for (const [i, [sid, ids]] of groups.entries()) {
         const share = i === groups.length - 1 ? remaining : Math.round((target * ids.length) / topicIds.length);
-        const picked = await pickFor({ topicIds: ids, difficulty: body.difficulty, language: body.language, count: share, excludeIds: questions.map((q) => q.bankId), seenIds, examId: exam.id, budget });
+        const picked = await pickFor({ topicIds: ids, difficulty: body.difficulty, language: body.language, count: share, excludeIds: questions.map((q) => q.bankId), seenIds, examId: exam.id, budget, mix });
         const subject = subjectById.get(sid);
-        const marking = subjectMarking(exam, sid) ?? practiceMarking;
-        questions.push(...picked.map((q) => tag(q, subject, marking)));
+        questions.push(...picked.map((q) => tag(q, subject, markingOf(sid))));
         remaining -= picked.length;
       }
       // A subject came up short: top up from the whole selection.
@@ -479,7 +485,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
         const more = await pickFor({ topicIds, difficulty: body.difficulty, language: body.language, count: target - questions.length, excludeIds: questions.map((q) => q.bankId), seenIds, examId: exam.id, budget });
         for (const q of more) {
           const subject = topicInfo.get(q.topicId).subject;
-          questions.push(tag(q, subject, subjectMarking(exam, subject.id) ?? practiceMarking));
+          questions.push(tag(q, subject, markingOf(subject.id)));
         }
       }
       if (questions.length < Math.min(target, MOCK_LIMITS.minCount) || questions.length === 0) {

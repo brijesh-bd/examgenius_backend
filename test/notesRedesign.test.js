@@ -348,8 +348,8 @@ test('notes v4 prompt: textbook rules, Markdown subset, depth by exam, CS/IT gui
 test('single-leaf rule across subjects: parents rejected, the first leaf of each chapter accepted', async () => {
   const subjects = [
     ['rrb_group_d', 'physics'], ['rrb_group_d', 'chemistry'], ['rrb_group_d', 'biology'],
-    ['ibps_so_it', 'computer_networks'], ['ibps_so_it', 'operating_systems'], ['ibps_so_it', 'dbms'],
-    ['ibps_so_it', 'data_structures'], ['ibps_so_it', 'algorithms'], ['ssc_cgl', 'statistics'],
+    ['ibps_so_it', 'computer_networks'],
+    ['ibps_so_it', 'data_structures'], ['ibps_so_it', 'professional_it'], ['ssc_cgl', 'statistics'],
   ];
   let n = 0;
   for (const [examId, subjectId] of subjects) {

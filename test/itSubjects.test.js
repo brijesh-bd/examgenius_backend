@@ -3,7 +3,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createApp } from '../src/app.js';
-import { SYLLABI, legacySources, legacyTargets, syllabusFor, syllabusOfNode, validateAll } from '../src/data/syllabusTrees/index.js';
+import { SYLLABI, legacySources, legacyTargets, subjectSuperseded, syllabusFor, syllabusOfNode, validateAll } from '../src/data/syllabusTrees/index.js';
 import { IT_DEFERRED, IT_LEGACY, IT_SUBJECTS, IT_SUPERSEDES } from '../src/data/syllabusTrees/itSubjects.js';
 import { getSyllabus } from '../src/services/examService.js';
 import { templateFor } from '../src/data/contentTemplates.js';
@@ -44,7 +44,8 @@ test('structure: chapter → topic → subtopic; English + Hindi; unique ids and
     assert.equal(SYLLABI.filter((x) => x.prefix === s.prefix).length, 1);
   }
   const os = SYLLABI.find((x) => x.prefix === 'os');
-  assert.deepEqual(os.chapters(SO).map((c) => c.titleEn), ['Introduction to Operating Systems', 'OS Functions and Services', 'OS Structures', 'System Calls', 'Processes', 'Threads', 'CPU Scheduling', 'Process Synchronization', 'Deadlocks', 'Memory Management', 'Virtual Memory', 'Paging and Segmentation', 'File Systems', 'Disk Scheduling', 'I/O Management', 'Protection and Security', 'Distributed Operating Systems']);
+  // Superseded by pk.operating_systems (2026-12-09): hidden from navigation, structure unchanged.
+  assert.deepEqual(os.chapters(SO, { includeSuperseded: true }).map((c) => c.titleEn), ['Introduction to Operating Systems', 'OS Functions and Services', 'OS Structures', 'System Calls', 'Processes', 'Threads', 'CPU Scheduling', 'Process Synchronization', 'Deadlocks', 'Memory Management', 'Virtual Memory', 'Paging and Segmentation', 'File Systems', 'Disk Scheduling', 'I/O Management', 'Protection and Security', 'Distributed Operating Systems']);
 });
 
 test('coverage of key exam terms', () => {
@@ -77,9 +78,14 @@ test('exam mapping: IBPS SO IT supplementary (ibps_spl_xv), RRB SO IT draft, not
 });
 
 test('old professional_it chapters: superseded in IBPS SO IT navigation only; ids resolve; programming_ds waits for 3a-2', () => {
-  assert.deepEqual(IT_SUPERSEDES, { operating_systems: 'os', dbms: 'db', algorithms: 'al' });
+  assert.deepEqual(IT_SUPERSEDES, {});
   const nav = pk.chapters(SO).map((c) => c.slug);
-  for (const slug of ['operating_systems', 'dbms', 'algorithms', 'computer_networks']) assert.ok(!nav.includes(slug), slug);
+  assert.ok(!nav.includes('computer_networks'));
+  // 2026-12-09: pk.algorithms, pk.operating_systems and pk.dbms are shown; the dedicated al / os / db subjects are superseded by them.
+  for (const slug of ['algorithms', 'operating_systems', 'dbms']) {
+    assert.ok(nav.includes(slug), slug);
+    for (const e of [SO, RRB]) assert.equal(subjectSuperseded(e, slug), true, `${e}/${slug}`);
+  }
   assert.ok(nav.includes('programming_ds'), 'C programming still lives there until Programming Languages ships');
   for (const [slug, prefix] of Object.entries(IT_SUPERSEDES)) {
     assert.equal(pk.supersededBy(SO, `pk.${slug}`), prefix);
@@ -91,14 +97,16 @@ test('old professional_it chapters: superseded in IBPS SO IT navigation only; id
     assert.equal(pk.isApplicable(SO, id), true, `${id} still applicable`);
     assert.equal(syllabusOfNode(id, SO), pk);
   }
-  assert.ok(!pk.search(SO, 'Banker').some((h) => h.nodeId.startsWith('pk.operating_systems')));
-  assert.ok(syllabusFor(SO, 'operating_systems').search(SO, 'Banker').length > 0);
+  // OS is shown again: Banker's Algorithm is found in pk (DBMS stays superseded by db).
+  assert.ok(pk.search(SO, 'Banker').some((h) => h.nodeId.startsWith('pk.operating_systems')));
 });
 
 test('old → new lookup: every old node of the 4 chapters mapped (C programming deferred); targets exist', () => {
   const exists = (id) => ['os', 'db', 'ds', 'al'].includes(id) || Boolean(syllabusOfNode(id)?.getNode(id));
   for (const [from, m] of Object.entries(IT_LEGACY)) for (const to of m.to) assert.ok(exists(to), `${from} → ${to}`);
-  const olds = [...pk.nodes.keys()].filter((id) => /^pk\.(operating_systems|dbms|algorithms|programming_ds)(\.|$)/.test(id));
+  const olds = [...pk.nodes.keys()].filter((id) => /^pk\.(operating_systems|dbms|algorithms|programming_ds)(\.|$)/.test(id))
+    // programming_ds was rebuilt in place (2026-12-09): its new chapters are pk's own, only the old nodes count.
+    .filter((id) => !/^pk\.(programming_ds|algorithms|operating_systems|dbms)\./.test(id) || pk.isRetired(id) || IT_LEGACY[id]);
   const deferred = olds.filter((id) => !IT_LEGACY[id]);
   assert.ok(deferred.every((id) => IT_DEFERRED.some((d) => id === d || id.startsWith(`${d}.`))), deferred.join(','));
   assert.equal(deferred.length, 9);
@@ -139,16 +147,22 @@ const get = async (p) => {
 
 test('API: subject list, tree, old ids and lookup', async () => {
   const subjects = await get(`/syllabus/${SO}/subjects`);
-  for (const s of IT_SUBJECTS) {
+  // Algorithms (al), OS (os) and DBMS (db) are superseded by their pk chapters: not listed.
+  const byPk = ['algorithms', 'operating_systems', 'dbms'];
+  for (const id of byPk) assert.ok(!subjects.body.subjects.some((x) => x.id === id), id);
+  for (const s of IT_SUBJECTS.filter((x) => !byPk.includes(x.id))) {
     const row = subjects.body.subjects.find((x) => x.id === s.id);
     assert.deepEqual([row.hasTree, row.chapterCount, row.conceptCount], [true, COUNTS[s.prefix][0], COUNTS[s.prefix][2]]);
   }
-  const db = await get(`/syllabus/${SO}/dbms/tree`);
-  assert.equal(db.body.nodes.length, 14);
-  assert.equal(db.body.syllabusVersion, 1);
+  // The db subject is superseded by pk.dbms (2026-12-09): no navigation; Data Structures still has its own tree.
+  assert.equal((await get(`/syllabus/${SO}/dbms/tree`)).body.nodes.length, 0);
+  const ds = await get(`/syllabus/${SO}/data_structures/tree`);
+  assert.equal(ds.body.nodes.length, COUNTS.ds[0]);
+  assert.equal(ds.body.syllabusVersion, 1);
   const old = await get(`/syllabus/${SO}/professional_it/tree?nodeId=pk.dbms.normalisation`);
   assert.equal(old.status, 200);
-  assert.equal(old.body.nodes[0].supersededBy, 'db');
+  // pk.dbms is shown again (2026-12-09): the old node is no longer superseded.
+  assert.equal(old.body.nodes[0].supersededBy, undefined);
   const lookup = await get('/syllabus/legacy/pk.operating_systems.memory_management.tlb');
   assert.deepEqual([lookup.status, lookup.body.targets, lookup.body.match], [200, ['os.paging_segmentation.tlb'], 'exact']);
 });

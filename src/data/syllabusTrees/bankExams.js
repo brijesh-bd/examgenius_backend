@@ -55,6 +55,11 @@ export const BANK_SOURCES = {
     name: 'IIT Guwahati (GATE 2026)', type: 'reference', title: 'GATE 2026 Syllabus — Computer Science and Information Technology (CS)',
     url: 'https://gate2026.iitg.ac.in/doc/GATE2026_Syllabus/CS_2026_Syllabus.pdf', checkedOn: '2026-11-27',
   },
+  // Not an IBPS document: IBPS prints no Professional Knowledge topic list.
+  pyq_ibps_it: {
+    name: 'Previous papers', type: 'reference', title: 'IBPS SO / RRB SO IT previous papers के आधार पर',
+    ref: 'Digital Logic chapter list and priorities', checkedOn: '2026-12-09',
+  },
 };
 
 // ── Official patterns (figures exactly as printed; null = not printed) ──────
@@ -216,6 +221,29 @@ const merge = (...maps) => {
   }
   return out;
 };
+/**
+ * Professional Knowledge chapters built from previous papers: supplementary,
+ * never official. Digital Logic; COA, Programming and DS, Algorithms, TOC, Compiler Design, OS, DBMS (+ GATE CS syllabus).
+ */
+const pyqChapters = (stages, notice = null) => {
+  const entry = (extra) => ({ status: S, sources: [...(notice ? [notice] : []), ...extra, 'pyq_ibps_it'], childStatus: S, stages });
+  return { digital_logic: entry([]), coa: entry(['gate_cs_2026']), programming_ds: entry(['gate_cs_2026']), algorithms: entry(['gate_cs_2026']), theory_of_computation: entry(['gate_cs_2026']),
+    compiler_design: entry(['gate_cs_2026']), operating_systems: entry(['gate_cs_2026']),
+    dbms: entry(['gate_cs_2026']), computer_networks: entry(['gate_cs_2026']) };
+};
+/**
+ * Dedicated IT subjects per exam. The `al` (Algorithms), `os` (Operating Systems) and
+ * `db` (DBMS) subjects are superseded by their pk chapters (2026-12-09): hidden from
+ * learning screens, ids still resolve.
+ */
+const BY_PK = ['algorithms', 'operating_systems', 'dbms'];
+/** The dedicated `cn` subject is superseded by pk.computer_networks as well (2026-12-09). */
+const cnByPk = (map) => supersede(map, Object.fromEntries(CN_CHAPTERS.map((c) => [c, 'pk'])));
+const itSubjects = (make) =>
+  Object.fromEntries(IT_SUBJECTS.map((s) => [
+    s.id,
+    BY_PK.includes(s.id) ? supersede(make(s.chapters), Object.fromEntries(s.chapters.map((c) => [c, 'pk']))) : make(s.chapters),
+  ]));
 const P = ['prelims'];
 const M = ['mains'];
 const PM = ['prelims', 'mains'];
@@ -257,7 +285,7 @@ export const BANK_EXAM_SYLLABUS = {
   ibps_rrb_so_it: {
     difficulty: 'hard',
     subjects: {
-      professional_it: draft(['single'], [...GATE_CHAPTERS, ...BANKING_IT_CHAPTERS]),
+      professional_it: { ...draft(['single'], [...GATE_CHAPTERS, ...BANKING_IT_CHAPTERS]), ...pyqChapters(['single']) },
       reasoning: draft(['single'], REASONING_MAINS),
       quant: draft(['single'], QUANT_DI_MAINS),
       english: draft(['single'], ENGLISH_OBJ),
@@ -266,9 +294,9 @@ export const BANK_EXAM_SYLLABUS = {
       banking_awareness: draft(['single'], BANKING_GA),
       computer: draft(['single'], COMPUTER_ALL),
       // Dedicated Computer Networks subject: draft like the rest of this exam (not published/promoted).
-      computer_networks: draft(['single'], CN_CHAPTERS),
+      computer_networks: cnByPk(draft(['single'], CN_CHAPTERS)),
       // Dedicated IT subjects (Stage 3a): draft as well.
-      ...Object.fromEntries(IT_SUBJECTS.map((s) => [s.id, draft(['single'], s.chapters)])),
+      ...itSubjects((chapters) => draft(['single'], chapters)),
     },
   },
   ibps_so_it: {
@@ -277,10 +305,13 @@ export const BANK_EXAM_SYLLABUS = {
       english: rec('ibps_spl_xv', P, ENGLISH_OBJ),
       reasoning: rec('ibps_spl_xv', P, REASONING_MAINS),
       quant: rec('ibps_spl_xv', P, QUANT_DI_MAINS),
-      professional_it: supersede(rec('ibps_spl_xv', M, [...GATE_CHAPTERS, ...BANKING_IT_CHAPTERS]), { computer_networks: 'cn', ...IT_SUPERSEDES }),
+      professional_it: {
+        ...supersede(rec('ibps_spl_xv', M, [...GATE_CHAPTERS, ...BANKING_IT_CHAPTERS]), IT_SUPERSEDES),
+        ...pyqChapters(M, 'ibps_spl_xv'),
+      },
       // Recommended coverage of "Professional Knowledge" (supplementary, NOT an officially verified syllabus).
-      computer_networks: rec('ibps_spl_xv', M, CN_CHAPTERS),
-      ...Object.fromEntries(IT_SUBJECTS.map((s) => [s.id, rec('ibps_spl_xv', M, s.chapters)])),
+      computer_networks: cnByPk(rec('ibps_spl_xv', M, CN_CHAPTERS)),
+      ...itSubjects((chapters) => rec('ibps_spl_xv', M, chapters)),
     },
   },
   // "Digital" awareness is named inside the PO Mains GA section → digital banking only.

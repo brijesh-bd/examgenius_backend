@@ -13,7 +13,7 @@ import { JE_CIVIL, JE_ELECTRICAL, JE_MECHANICAL } from './sscJe.js';
 import { JE_CIVIL_ADDITIONS, JE_ELECTRICAL_ADDITIONS, JE_MECHANICAL_ADDITIONS } from './sscJeAdditions.js';
 import { SSC_EXAM_SYLLABUS, SSC_SCHEMES, SSC_SOURCES } from './sscExams.js';
 import { BANK_AWARENESS, BANK_COMPUTER, BANK_ENGLISH_CHAPTERS, BANK_HINDI, BANK_QUANT, BANK_REASONING } from './bankLibraries.js';
-import { PROFESSIONAL_IT } from './professionalIt.js';
+import { PROFESSIONAL_IT, PROFESSIONAL_IT_PRIORITY, PROFESSIONAL_IT_RETIRED, PROFESSIONAL_IT_TEST_DEFAULTS } from './professionalIt.js';
 import { COMPUTER_NETWORKS, CN_CROSS_LINKS, CN_LEGACY } from './computerNetworks.js';
 import { BIOLOGY, CHEMISTRY, GS_CROSS_LINKS, GS_MAP, GS_RETAINED, PHYSICS } from './scienceSubjects.js';
 import { IT_LEGACY, IT_SUBJECTS } from './itSubjects.js';
@@ -169,7 +169,12 @@ export const SYLLABI = [
   make('bank_awareness', 'ba', 'banking_awareness', BANK_AWARENESS, [BANK]),
   make('bank_computer', 'bc', 'computer', BANK_COMPUTER, [BANK]),
   // Stage 7: thin chapters (cloud, web, SE, cyber) deepened in place; CN chapter untouched.
-  make('professional_it', 'pk', 'professional_it', PROFESSIONAL_IT, [BANK], PROFESSIONAL_IT_ADDITIONS),
+  // 2026-12-09: Digital Logic rebuilt as 14 chapters with priority + test defaults (old ids retired, not removed).
+  new TreeSyllabus({
+    syllabusId: 'professional_it', prefix: 'pk', subjectId: 'professional_it', text: PROFESSIONAL_IT,
+    mapping: mappingFor('professional_it', [BANK]), difficulty, additions: PROFESSIONAL_IT_ADDITIONS,
+    retired: PROFESSIONAL_IT_RETIRED, priority: PROFESSIONAL_IT_PRIORITY, testDefaults: PROFESSIONAL_IT_TEST_DEFAULTS,
+  }),
   // Dedicated subject (2026-12-02) with its own syllabus version; replaces
   // pk.computer_networks in IBPS SO IT navigation (old ids still resolve).
   Object.assign(make('computer_networks', 'cn', 'computer_networks', COMPUTER_NETWORKS, [BANK]), { version: 1 }),
@@ -286,6 +291,20 @@ export function syllabusOfNode(nodeId, examId = null) {
   const prefix = String(nodeId).split('.')[0];
   const all = SYLLABI.filter((s) => s.prefix === prefix);
   return (examId && all.find((s) => s.hasExam(examId))) || all[0] || null;
+}
+
+/**
+ * Chapter-test defaults ({ count, levels, marking }) of the tree chapter whose
+ * practice topic is [topicId] in this exam, or null (usual defaults).
+ */
+export function chapterTestDefaults(examId, topicId) {
+  const subjectId = String(topicId).split('.')[0];
+  const tree = syllabusFor(examId, subjectId);
+  for (const slug of Object.keys(tree?.testDefaults ?? {})) {
+    const id = `${tree.prefix}.${slug}`;
+    if (tree.isApplicable(examId, id) && tree.practiceTopic(examId, id).id === topicId) return tree.testDefaults[slug];
+  }
+  return null;
 }
 
 export const hasTrees = (examId) => SYLLABI.some((s) => s.hasExam(examId));

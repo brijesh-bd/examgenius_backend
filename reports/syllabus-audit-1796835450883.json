@@ -1,0 +1,22 @@
+{
+  "generatedAt": "2026-12-09T16:57:30.881Z",
+  "totals": {
+    "libraryNodes": 0,
+    "inactiveNodes": 0,
+    "byType": {
+      "chapters": 0,
+      "topics": 0,
+      "subtopics": 0,
+      "concepts": 0
+    },
+    "examMappings": 0
+  },
+  "issues": {
+    "orphans": [],
+    "duplicates": [],
+    "wrongSubject": [],
+    "mappingWithoutNode": []
+  },
+  "thin": [],
+  "table": []
+}

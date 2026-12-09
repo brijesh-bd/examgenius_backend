@@ -17,7 +17,7 @@ const code = (fn) => {
 
 test('singleLeaf: one leaf accepted; parents, chapters, several nodes and other exams refused', () => {
   const cases = [
-    ['rrb_group_d', 'physics'], ['ibps_so_it', 'computer_networks'], ['ibps_so_it', 'dbms'], ['rrb_ntpc', 'quant'],
+    ['rrb_group_d', 'physics'], ['ibps_so_it', 'computer_networks'], ['ibps_so_it', 'professional_it'], ['rrb_ntpc', 'quant'],
     ['rrb_je', 'reasoning'], ['ssc_cgl', 'english'], ['ssc_cgl', 'statistics'], ['rrb_ntpc', 'general_awareness'],
   ];
   for (const [examId, subjectId] of cases) {
