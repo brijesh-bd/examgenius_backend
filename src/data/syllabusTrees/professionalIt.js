@@ -1921,6 +1921,23 @@ M token_bucket | Token Bucket Algorithm | Token Bucket Algorithm की वि�
 M congestion_control | Congestion Control | Congestion Control की विधियाँ
 M monitoring | Network Monitoring | Network Monitoring की विधियाँ
 M measurement | Performance Measurement | Performance Measurement की विधियाँ
+T management | Network Management and Advanced Networking | Network Management और Advanced Networking | ${C}
+M basics | Network Management Fundamentals | Network Management की मूल बातें
+M snmp_architecture | SNMP Architecture | SNMP Architecture की संरचना
+M mib_nms | MIB and Network Management Stations | MIB और Network Management Stations
+M troubleshooting | Network Troubleshooting | Network Troubleshooting की विधियाँ
+M ping_traceroute | Ping and Traceroute | Ping और Traceroute
+M ipconfig_ifconfig | ipconfig and ifconfig | ipconfig और ifconfig
+M netstat_nslookup | netstat and nslookup | netstat और nslookup
+M routing_switching | Routing and Switching Basics | Routing और Switching की मूल बातें
+M mpls | MPLS Fundamentals | MPLS की मूल बातें
+M sdn | Software Defined Networking (SDN) | Software Defined Networking (SDN) की अवधारणा
+M nfv | Network Function Virtualization (NFV) | Network Function Virtualization (NFV) की अवधारणा
+M cloud_networking | Cloud Networking | Cloud Networking की अवधारणा
+M cdn | CDN Fundamentals | CDN की मूल बातें
+M load_balancing | Load Balancing | Load Balancing की विधियाँ
+M nat | Network Address Translation | Network Address Translation (NAT) की विधि
+M data_center | Data Center Networking | Data Center Networking की संरचना
 T layering | Layering Concepts | परत अवधारणाएँ | ${C}
 M osi_tcpip | OSI and TCP/IP Protocol Stacks | ओएसआई और टीसीपी/आईपी स्टैक
 M switching | Packet, Circuit and Virtual-circuit Switching | पैकेट, सर्किट और आभासी-सर्किट स्विचिंग
@@ -2190,7 +2207,7 @@ export const PROFESSIONAL_IT_RETIRED = {
   'dbms.normalisation.normal_forms': 'dbms.normalisation',
   'dbms.transactions.locking': 'dbms.concurrency.two_pl',
   'dbms.transactions.recovery': 'dbms.recovery',
-  // Computer Networks (2026-12-09): 17 chapters; data_link, network_layer, transport_layer
+  // Computer Networks (2026-12-09, Network Management added 2026-12-10): 18 chapters; data_link, network_layer, transport_layer
   // and application_layer keep their slugs, layering is retired onto osi.
   'computer_networks.layering': 'computer_networks.osi',
   'computer_networks.layering.osi_tcpip': 'computer_networks.tcpip.osi_vs_tcpip',
@@ -2239,7 +2256,7 @@ export const PROFESSIONAL_IT_PRIORITY = {
   ...db('medium', ['introduction', 'models', 'sql_ddl', 'recovery', 'query_processing', 'distributed', 'nosql', 'security_advanced']),
   ...cn('very_high', ['osi', 'tcpip', 'ip_addressing', 'routing', 'transport_layer', 'application_layer']),
   ...cn('high', ['data_link', 'devices_switching', 'mac_ethernet', 'network_layer', 'udp', 'security']),
-  ...cn('medium', ['introduction', 'network_types', 'transmission', 'wireless', 'performance']),
+  ...cn('medium', ['introduction', 'network_types', 'transmission', 'wireless', 'performance', 'management']),
   ...pds('very_high', ['stacks', 'queues', 'trees', 'searching', 'sorting', 'complexity']),
   ...pds('high', ['pointers_memory', 'oop', 'linked_lists', 'advanced_trees', 'graphs_ds']),
   ...pds('medium', ['fundamentals', 'data_types_operators', 'control_functions', 'arrays_strings', 'structures_files', 'ds_fundamentals', 'design_techniques']),

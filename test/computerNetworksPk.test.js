@@ -1,4 +1,4 @@
-// Professional Knowledge (IT) → Computer Networks: 17 chapters,
+// Professional Knowledge (IT) → Computer Networks: 18 chapters,
 // bilingual titles, priority, supplementary status, stable ids, test defaults. No database.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,11 +14,11 @@ const CHAPTERS = [
   ['introduction', MD, 10], ['network_types', MD, 10], ['osi', VH, 13], ['tcpip', VH, 10],
   ['transmission', MD, 16], ['data_link', H, 14], ['devices_switching', H, 15], ['mac_ethernet', H, 14],
   ['ip_addressing', VH, 14], ['network_layer', H, 13], ['routing', VH, 15], ['transport_layer', VH, 15],
-  ['udp', H, 10], ['application_layer', VH, 15], ['security', H, 22], ['wireless', MD, 14], ['performance', MD, 15],
+  ['udp', H, 10], ['application_layer', VH, 15], ['security', H, 22], ['wireless', MD, 14], ['performance', MD, 15], ['management', MD, 16],
 ];
 
 for (const examId of EXAMS) {
-  test(`${examId}: Computer Networks has 17 chapters in order with priority`, () => {
+  test(`${examId}: Computer Networks has 18 chapters in order with priority`, () => {
     const pk = syllabusFor(examId, 'professional_it');
     const [ch] = pk.tree(examId, 'pk.computer_networks');
     assert.equal(ch.titleHi, 'कंप्यूटर नेटवर्क');

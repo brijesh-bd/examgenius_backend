@@ -1,5 +1,5 @@
 // Stage 1: dedicated Computer Networks subject (cn), legacy pk.computer_networks kept.
-// Since 2026-12-09 pk.computer_networks is the full 17-chapter subject again and the
+// Since 2026-12-09 pk.computer_networks is the full 18-chapter subject again and the
 // dedicated cn subject is superseded by it (hidden, ids still resolve).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -103,7 +103,7 @@ test('pk.computer_networks shown once in both exams; old pk and cn ids still res
     assert.ok(cn.isApplicable(e, leaf), 'cn ids still resolve');
   }
   assert.ok(pk.search(SO, 'Subnetting').some((h) => h.nodeId.startsWith('pk.computer_networks')));
-  assert.equal(pk.tree(SO, 'pk.computer_networks')[0].children.length, 17);
+  assert.equal(pk.tree(SO, 'pk.computer_networks')[0].children.length, 18);
   const r = pk.resolve(SO, ['pk.computer_networks.network_layer.subnetting']);
   assert.deepEqual(r.invalid, []);
   assert.equal(pk.status(SO, 'pk.computer_networks'), 'supplementary');
