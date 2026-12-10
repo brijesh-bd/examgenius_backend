@@ -257,49 +257,6 @@ after(async () => {
   await db?.client.close();
 });
 
-test('practice: chart data survives AI → MongoDB → test → review → Library retake', async () => {
-  const token = await register();
-  const topic = getSyllabus('ssc_cgl').subjects.find((s) => s.topics.length).topics[0];
-  const g = await call('POST', '/questions/generate', { examId: 'ssc_cgl', topicIds: [topic.id], difficulty: 'medium', count: 2, language: 'en', source: 'ai' }, token);
-  assert.equal(g.status, 201, JSON.stringify(g.body));
-  const shown = g.body.questions;
-  assert.equal(shown.length, 2);
-  assert.deepEqual(shown[0].visual, normalizeVisual(VISUALS.bar).visual, 'chart in the test, unchanged');
-  assert.deepEqual(shown[1].visual, normalizeVisual(VISUALS.data_table).visual, 'table in the test, unchanged');
-  assert.equal(shown[0].correctIndex, undefined, 'still no answer key during the test');
-  assert.ok(!shown[0].question.includes('120'), 'data not flattened into the text');
-
-  // Stored in the shared bank with its data, approved (solution uses the data).
-  const stored = await db.questionBank.find({ topicId: topic.id }).toArray();
-  assert.equal(stored.length, 2);
-  for (const d of stored) {
-    assert.ok(d.visual, 'visual stored in MongoDB');
-    assert.equal(d.status, 'approved', JSON.stringify(d.qualityIssues));
-  }
-
-  // Review shows the same visual next to the answer key.
-  const answers = { [shown[0].id]: 0, [shown[1].id]: 1 };
-  const sub = await call('POST', `/practice/${g.body.sessionId}/submit`, { answers, timeTakenSeconds: 30 }, token);
-  assert.equal(sub.status, 200);
-  assert.deepEqual(sub.body.reviews[0].visual, shown[0].visual);
-  assert.deepEqual(sub.body.reviews[1].visual, shown[1].visual);
-  // The answer key agrees with the chart: (180 − 120) / 120 = 50 % → option 0.
-  const v = sub.body.reviews[0].visual.series[0].data;
-  assert.equal(sub.body.reviews[0].options[sub.body.reviews[0].correctIndex], `${((v[3] - v[0]) / v[0]) * 100}%`);
-  const t = sub.body.reviews[1];
-  assert.equal(Number(t.options[t.correctIndex]), t.visual.rows.find((r) => r[0] === '2024').slice(1).reduce((a, c) => a + Number(c), 0));
-  const again = await call('GET', `/practice/results/${sub.body.resultId}`, undefined, token);
-  assert.deepEqual(again.body.reviews[0].visual, shown[0].visual);
-
-  // Library retake and bank-sourced practice keep it too.
-  const set = (await db.sessions.findOne({ _id: g.body.sessionId })).setId;
-  const retake = await call('POST', `/library/sets/${set}/start`, {}, token);
-  assert.deepEqual(retake.body.questions[0].visual, shown[0].visual);
-  const fromBank = await call('POST', '/questions/generate', { examId: 'ssc_cgl', topicIds: [topic.id], difficulty: 'medium', count: 2, language: 'en', source: 'bank' }, token);
-  assert.equal(fromBank.status, 201, JSON.stringify(fromBank.body));
-  assert.ok(fromBank.body.questions.every((q) => q.visual), 'bank-sourced practice keeps the data');
-});
-
 test('mock papers: chart data survives bank → paper → attempt → review; normal questions have no visual', async () => {
   const exam = findExam('ssc_cgl');
   const pattern = mockPatterns(exam).find((p) => p.available);

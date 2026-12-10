@@ -280,34 +280,3 @@ async function sse(user, payload, onEvent = () => {}) {
   }
   return events;
 }
-
-test('SSE: progress per part, a retried part resets only its own blocks, a second student joins the SAME generation', async () => {
-  const payload = (key) => ({ examId: 'rrb_group_d', nodeId: 'gs.physics.work_energy.work.work_def', language: 'en', requestKey: key, protocol: 2 });
-  // The second student starts once the first one's parts are being written.
-  let writing;
-  const started = new Promise((r) => (writing = r));
-  const first = sse(0, payload('parallel-key-0001'), (e) => e.name === 'block' && writing());
-  const [a, b] = await Promise.all([first, started.then(() => sse(1, payload('parallel-key-0002')))]);
-  assert.equal(e2eFake.calls.length, 5, '4 parts + 1 retry of the broken part; the joiner made no AI call');
-  for (const events of [a, b]) {
-    const done = events.find((e) => e.name === 'done')?.data;
-    assert.ok(done, JSON.stringify(events.at(-1)));
-    assert.equal(done.note.content.explanation.length, 5);
-    assert.ok(events.some((e) => e.name === 'progress'), 'progress events reach every listener');
-  }
-  assert.equal(a.find((e) => e.name === 'done').data.source, 'ai');
-  assert.equal(b.find((e) => e.name === 'done').data.source, 'joined');
-  const progress = a.filter((e) => e.name === 'progress').map((e) => e.data);
-  assert.ok(progress.some((p) => p.part === 'facts' && p.state === 'retrying'));
-  assert.deepEqual(progress.at(-1).parts, { concept: 'done', facts: 'done', tricks: 'done', examples: 'done' });
-  assert.equal(progress.at(-1).done, 4);
-  // After a reset, the server re-sends the blocks of the parts that were not reset.
-  const resetAt = a.findIndex((e) => e.name === 'reset');
-  if (resetAt >= 0) {
-    const before = a.slice(0, resetAt).filter((e) => e.name === 'block' && e.data.key === 'overview');
-    const after = a.slice(resetAt).filter((e) => e.name === 'block' && e.data.key === 'overview');
-    if (before.length) assert.ok(after.length, 'overview re-sent after the facts reset');
-  }
-  // Timing of every part is logged and sent with done.
-  assert.equal(a.find((e) => e.name === 'done').data.timing.parts.length, 4);
-});

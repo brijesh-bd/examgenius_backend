@@ -145,8 +145,16 @@ test('super admin manages roles; admins are limited to their permissions', async
   const ov = await call('GET', '/admin/overview', undefined, s);
   assert.equal(ov.status, 200);
   assert.ok(ov.body.users.total >= 2);
-  assert.ok(ov.body.patterns.total > 0);
-  assert.equal(typeof ov.body.questionBank.approved, 'number');
+  // Business numbers only (no technical counts).
+  assert.ok(ov.body.signups.today >= 2);
+  assert.ok(ov.body.activeUsers.last30 >= 1);
+  assert.equal(typeof ov.body.subscriptions.active, 'number');
+  assert.equal(typeof ov.body.openReports, 'number');
+  assert.equal(ov.body.patterns, undefined);
+  assert.equal(ov.body.questionBank, undefined);
+  const oc = await call('GET', '/admin/questions/open-count', undefined, s);
+  assert.equal(oc.status, 200);
+  assert.equal(typeof oc.body.count, 'number');
 
   const list = await call('GET', `/admin/users?q=${other.mobile}`, undefined, s);
   assert.equal(list.status, 200);

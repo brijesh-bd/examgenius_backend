@@ -160,67 +160,6 @@ test('capacity: never approved past target, even with parallel saves; extras wai
   assert.equal(await pools.count({ topicId: topic, language: 'en', difficulty: 'easy' }), 4);
 });
 
-test('generate: full pool → stored questions, no AI call; partial → AI writes only the gap', async () => {
-  const token = await register('9876500001');
-  const topic = quant.topics[2].id;
-  await pools.setConfig(`topic:${topic}`, { capacity: 5, distribution: { easy: 0, medium: 1, hard: 0 } }, 'admin');
-  await bank.add(Array.from({ length: 8 }, () => q(topic, 'medium')), {
-    examId: 'ssc_cgl', language: 'en', pools, subjectOf: () => 'quant', examsOf: examsForTopic,
-  });
-  ai.calls.length = 0;
-  let r = await call('POST', '/questions/generate', { examId: 'ssc_cgl', topicIds: [topic], difficulty: 'medium', count: 4, language: 'en', source: 'ai' }, token);
-  assert.equal(r.status, 201, JSON.stringify(r.body));
-  assert.equal(ai.calls.length, 0, 'no AI call when the pool is full');
-  assert.equal(r.body.questions.length, 4);
-
-  // 4 of the 8 stored are still unseen: they come first; the AI writes only the other 2.
-  await pools.setConfig(`topic:${topic}`, { capacity: 7 }, 'admin');
-  r = await call('POST', '/questions/generate', { examId: 'ssc_cgl', topicIds: [topic], difficulty: 'medium', count: 6, language: 'en', source: 'ai' }, token);
-  assert.equal(r.status, 201, JSON.stringify(r.body));
-  assert.deepEqual(ai.calls, [{ difficulty: 'medium', count: 2, stage: null }]);
-  assert.equal(r.body.questions.length, 6);
-  assert.equal(new Set(r.body.questions.map((x) => x.question)).size, 6, 'no question twice');
-});
-
-test('generate: unseen stored questions first — the AI writes only the shortfall; a covered set makes no AI call', async () => {
-  const token = await register('9876500009');
-  const topic = quant.topics[5].id;
-  // No capacity target: only "unseen first" decides.
-  await bank.add(Array.from({ length: 3 }, () => q(topic, 'easy')), {
-    examId: 'ssc_cgl', language: 'en', pools, subjectOf: () => 'quant', examsOf: examsForTopic,
-  });
-  ai.calls.length = 0;
-  let r = await call('POST', '/questions/generate', { examId: 'ssc_cgl', topicIds: [topic], difficulty: 'easy', count: 5, language: 'en', source: 'ai' }, token);
-  assert.equal(r.status, 201, JSON.stringify(r.body));
-  assert.deepEqual(ai.calls.map((c) => c.count), [2], '3 stored + 2 new');
-  assert.equal(r.body.questions.length, 5);
-
-  // Another student: all 5 are unseen for them → no AI call at all.
-  const other = await register('9876500010');
-  ai.calls.length = 0;
-  r = await call('POST', '/questions/generate', { examId: 'ssc_cgl', topicIds: [topic], difficulty: 'easy', count: 5, language: 'en', source: 'ai' }, other);
-  assert.equal(r.status, 201, JSON.stringify(r.body));
-  assert.equal(ai.calls.length, 0, 'the pool covered the set');
-  assert.equal(r.body.questionSource, 'bank');
-});
-
-test('generate: Mixed splits AI calls by distribution; stage is validated', async () => {
-  const token = await register('9876500002');
-  const topic = quant.topics[3].id;
-  ai.calls.length = 0;
-  let r = await call('POST', '/questions/generate', { examId: 'ssc_cgl', topicIds: [topic], difficulty: 'mixed', count: 10, language: 'en', source: 'ai' }, token);
-  assert.equal(r.status, 201, JSON.stringify(r.body));
-  assert.deepEqual(ai.calls.map((c) => [c.difficulty, c.count]), [['easy', 3], ['medium', 4], ['hard', 3]]);
-
-  r = await call('POST', '/questions/generate', { examId: 'ssc_cgl', topicIds: [topic], difficulty: 'easy', count: 5, language: 'en', source: 'ai', stage: 'mains' }, token);
-  assert.equal(r.status, 400);
-  assert.match(JSON.stringify(r.body), /BAD_STAGE/);
-
-  r = await call('GET', '/exams/ibps_po/stages', undefined, token);
-  assert.equal(r.status, 200);
-  assert.ok(r.body.stages.some((s) => s.id === 'mains'));
-});
-
 test('admin pool routes: admins only; bad distribution refused; inventory counts approved only', async () => {
   const token = await register('9876500003');
   let r = await call('GET', '/admin/bank/inventory', undefined, token);

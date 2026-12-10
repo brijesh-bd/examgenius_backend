@@ -339,8 +339,10 @@ export class QuestionBank {
    * `serveIn`: return each question in this language; questions without it
    * (translation failed / pending) are left out of the returned list.
    */
-  async add(questions, { examId, language, model, subjectOf = () => null, examsOf = () => [examId], stage = null, pools = null, serveIn = null }) {
-    const opts = { examId, language, model, subjectOf, examsOf, stage, serveIn };
+  // `overrides`: extra fields on every stored record, object or (q) => object
+  // (admin content generator: status 'pending', origin, jobId, nodeIds, lite).
+  async add(questions, { examId, language, model, subjectOf = () => null, examsOf = () => [examId], stage = null, pools = null, serveIn = null, overrides = null }) {
+    const opts = { examId, language, model, subjectOf, examsOf, stage, serveIn, overrides };
     if (!pools) return this.#add(questions, opts);
     // Capacity recheck: count + insert under the pool locks, so parallel
     // generations never approve past a pool's target.
@@ -348,7 +350,7 @@ export class QuestionBank {
     return pools.withLock(keys, () => this.#add(questions, { ...opts, pools }));
   }
 
-  async #add(questions, { examId, language, model, subjectOf, examsOf, stage, serveIn, pools = null }) {
+  async #add(questions, { examId, language, model, subjectOf, examsOf, stage, serveIn, pools = null, overrides = null }) {
     const now = new Date();
     const srcOf = (q) => q.sourceLang ?? language;
     const keys = questions.map((q) => questionKey(q));
@@ -402,6 +404,7 @@ export class QuestionBank {
         qualityIssues: issues,
         duplicateOf: null,
         reportCount: 0,
+        ...(typeof overrides === 'function' ? overrides(q) : overrides ?? {}),
       });
       kept.push(q);
       known.push({ topicId: q.topicId, texts: { [lang]: q.question }, v: visualHash(q.visual) });
@@ -520,7 +523,8 @@ export const ELIGIBLE = { status: 'approved' };
 // Practice may still use pending questions; never rejected, reported (hidden
 // until an admin looks) or fallback-model ones waiting to be regenerated.
 export const HIDDEN_STATUSES = ['rejected', 'reported', 'needs_review'];
-const NOT_REJECTED = { status: { $nin: HIDDEN_STATUSES } };
+// Admin content generator questions are served only after an admin publishes them (approved).
+const NOT_REJECTED = { status: { $nin: HIDDEN_STATUSES }, $nor: [{ origin: 'content_generator', status: { $ne: 'approved' } }] };
 
 /**
  * Exam-wise isolation: only questions mapped to this exam (`examIds`). A stage

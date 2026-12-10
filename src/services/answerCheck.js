@@ -10,6 +10,7 @@
  *   interest     "Find the simple interest on ₹5,000 at 8% per annum for 3 years."
  *                "Find the compound interest on ₹10,000 at 10% per annum for 2 years."
  *                (compound: annually only; half-yearly / quarterly are skipped)
+ *   LCM / HCF    "Find the LCM of 12, 18 and 24."  "What is the HCF of 36 and 48?"
  */
 
 const NUM = String.raw`(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?)`;
@@ -18,7 +19,19 @@ const num = (s) => Number(String(s).replace(/,/g, ''));
 /** Expected numeric answer, or null when the question is not a recognised simple form. */
 export function computeExpected(questionText) {
   const q = String(questionText ?? '').replace(/\s+/g, ' ').trim();
-  return percentOf(q) ?? average(q) ?? interest(q) ?? bodmas(q);
+  return percentOf(q) ?? average(q) ?? interest(q) ?? lcmHcf(q) ?? bodmas(q);
+}
+
+const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+
+/** "Find the LCM of 12, 18 and 24." / "What is the HCF of 36 and 48?" — whole numbers only. */
+function lcmHcf(q) {
+  const m = /^(?:what is|find|calculate|find out)\s+the\s+(lcm|l\.c\.m\.?|hcf|h\.c\.f\.?|gcd|g\.c\.d\.?)\s+of\s+([\d,\s]+(?:and\s+\d+)?)\s*[?.]?$/i.exec(q);
+  if (!m) return null;
+  const values = m[2].split(/\s*,\s*|\s+and\s+/i).map((s) => s.trim()).filter(Boolean).map(Number);
+  if (values.length < 2 || values.some((v) => !Number.isInteger(v) || v <= 0)) return null;
+  if (/^l/i.test(m[1])) return values.reduce((a, b) => (a / gcd(a, b)) * b);
+  return values.reduce(gcd);
 }
 
 /** True when [expected] and an option value agree (allows 2-decimal rounding of money answers). */

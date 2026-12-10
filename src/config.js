@@ -105,6 +105,20 @@ export const config = {
   },
   // Comma-separated user ids with admin preview (draft outlines).
   adminUserIds: list(env.ADMIN_USER_IDS, ''),
+  // Admin content generator (services/contentGenerator.js): notes, quick
+  // revision and questions per syllabus leaf, run as background jobs.
+  content: {
+    worker: (env.CONTENT_WORKER ?? 'on') !== 'off',
+    jobPollSeconds: Number(env.CONTENT_JOB_POLL_SECONDS ?? 20),
+    // AI calls in flight per job (max 4).
+    concurrency: Number(env.CONTENT_CONCURRENCY ?? 2),
+    // USD per 1M tokens, for the estimated cost shown to admins (Gemini Flash list prices by default).
+    priceInPerM: Number(env.CONTENT_PRICE_IN_PER_M ?? 0.3),
+    priceOutPerM: Number(env.CONTENT_PRICE_OUT_PER_M ?? 2.5),
+    // Average seconds per AI call, for the time estimate.
+    secondsPerCall: Number(env.CONTENT_SECONDS_PER_CALL ?? 25),
+    questionBatch: Math.max(1, Number(env.AI_QUESTION_BATCH ?? 10)),
+  },
   // Mock Paper Bank background worker (generation jobs + replenishment).
   // Settings per exam stage live in the database (Admin → Paper automation).
   papers: {

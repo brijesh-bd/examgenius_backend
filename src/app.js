@@ -25,7 +25,6 @@ import { LEARNING_MODES, SECTION_PROMPT_VERSION, SECTION_SCHEMA_VERSION } from '
 import { findOutline, hasAnyOutline, outlineSections } from './data/outlines/index.js';
 import { syllabusScope } from './services/outlineGenerator.js';
 import { TopicSummaryStore } from './services/topicSummary.js';
-import { registerNotesStream } from './services/notesStream.js';
 import { registerMockRoutes } from './services/mockTests.js';
 import { recentActivity, topicStatus } from './services/recentActivity.js';
 import { effectiveAnswers, mockClock, serverTimeTaken } from './services/mockSession.js';
@@ -35,6 +34,7 @@ import { registerCaLearningRoutes } from './services/caLearning.js';
 import { registerSyllabusAuditRoutes } from './services/syllabusAudit.js';
 import { accessFields, accessOf, registerAdminRoutes } from './services/adminAccess.js';
 import { registerPaperRoutes } from './services/paperRoutes.js';
+import { registerContentRoutes } from './services/contentRoutes.js';
 import { buildExamTree, walkTree } from './services/syllabusTree.js';
 import { findManifest, manifestReport } from './data/manifests/index.js';
 import { MODE_GUIDE, blocksFor, templateFor } from './data/contentTemplates.js';
@@ -125,6 +125,8 @@ export function createApp({
   adminDb = null,
   // Mock Paper Bank (services/paperBank.js); needs adminDb for its admin API.
   paperBank = null,
+  // Admin content generator (services/contentGenerator.js); needs adminDb.
+  content = null,
   // Hindi topic names (services/topicNames.js) and translation job progress (admin).
   topicNames = null,
   translationStatus = null,
@@ -641,9 +643,10 @@ export function createApp({
     ...new Set([...(await bank.seenBy(userId)), ...(questionHistory ? await questionHistory.seenIn(userId, topicIds) : [])]),
   ];
 
-  api.post('/questions/generate', requireAuth, generateLimiter, async (req, res) => {
+  // Practice sets from the shared bank only (no AI; see the bank-only block below).
+  api.post('/questions/generate', requireAuth, async (req, res) => {
     const body = GenerateBody.parse(req.body);
-    let source = sourceOf(body);
+    const source = 'bank';
     const exam = findExam(body.examId);
     if (!exam) throw httpError(404, 'Unknown exam');
     // Stage comes from the exam's official pattern only; none = all levels.
@@ -690,7 +693,7 @@ export function createApp({
 
     // Where the time goes (one `practice_generate` log line per set).
     const timer = stepTimer();
-    const requestedSource = source;
+    const requestedSource = sourceOf(body);
     const logSet = (fields) => timer.done(timingLog, 'practice_generate', { examId: exam.id, requested: body.count, requestedSource, source, difficulty, language, ...fields });
 
     const bankScope = { examId: exam.id, stage };
@@ -703,125 +706,32 @@ export function createApp({
     // One on-demand translation budget for the whole request (15 questions / 20 s).
     const budget = bank.budget ? bank.budget() : undefined;
 
-    // Stored questions FIRST: questions of this scope the student has not
-    // seen yet are used as they are; the AI writes only the shortfall. A
-    // bank that covers the whole set means no AI call at all.
-    let aiTarget = body.count;
-    let bankPart = 0;
-    let poolFull = false;
-    if (source === 'ai') {
-      const avail = await timer.step('bankCount', () => bank.availability({ ...bankFilter, seenIds }));
-      bankPart = Math.min(avail.unseen, body.count);
-      aiTarget = body.count - bankPart;
-      // Capacity: generate only what the pools still need; seen stored
-      // questions fill the rest (no AI call, no AI quota) when enough exist.
-      if (pools && aiTarget > 0) {
-        const levels = difficulty === 'mixed' ? ['easy', 'medium', 'hard'] : [difficulty];
-        const room = await timer.step('poolRoom', async () => {
-          let r = 0;
-          for (const topicId of topicIds) {
-            for (const level of levels) {
-              r += (await pools.room({ topicId, language, difficulty: level }, subjectOf(topicId))).room;
-              if (r >= aiTarget) return r;
-            }
-          }
-          return r;
-        });
-        if (room < aiTarget && avail.total - bankPart >= aiTarget - room) {
-          bankPart += aiTarget - room;
-          aiTarget = room;
-          poolFull = true;
-        }
-      }
-      if (aiTarget === 0) source = 'bank';
+    // Bank only (admin content generator): students are served published
+    // (approved / legacy pending) stored questions; no AI call is ever made here.
+    // A smaller set than asked is served when that is all there is; none = coming soon.
+    const avail = await timer.step('bankCount', () => bank.availability({ ...bankFilter, seenIds }));
+    const usable = avail.total + Math.min(avail.translatable ?? 0, budget?.left ?? 0);
+    if (usable < 1) {
+      logSet({ outcome: 'coming_soon', available: 0 });
+      throw httpError(404, 'Questions for this topic are coming soon.', 'coming_soon');
     }
+    body.count = Math.min(body.count, usable);
 
-    // Bank: make sure the full set exists BEFORE using a daily set. Questions
-    // still waiting for this language count up to the on-demand budget.
-    if (source === 'bank') {
-      const avail = await timer.step('bankCount', () => bank.availability({ ...bankFilter, seenIds }));
-      const usable = avail.total + Math.min(avail.translatable ?? 0, budget?.left ?? 0);
-      if (usable < body.count) {
-        logSet({ outcome: 'bank_insufficient', available: avail.total });
-        throw bankInsufficient(avail.total, body.count, await aiAlternative(req.user));
-      }
-    }
-
-    // Plan check + atomic reservation (daily sets, AI sets, questions, set size).
+    // Plan check + atomic reservation (daily sets, questions, set size).
     const reservation = await timer.step('reserve', () => subscription.reserveGeneration(req.user, { count: body.count, source }));
 
     let questions;
-    let isPreview = false;
-    let aiCount = 0;
+    const isPreview = false;
+    const aiCount = 0;
     let bankCount = 0;
-    let model = null;
+    const model = null;
     try {
-      if (source === 'bank') {
-        questions = await timer.step('bankPick', () => bank.pickSet({ ...bankFilter, count: body.count, seenIds, repeatOrder, budget }));
-        repeats = questions.repeats ?? 0;
-        // Never a silently smaller set (e.g. the bank changed in between).
-        if (questions.length < body.count) {
-          throw bankInsufficient(questions.length, body.count, await aiAlternative(req.user));
-        }
-        bankCount = questions.length;
-      } else {
-        const stageInfo = stage ? examStages(exam.id).find((s) => s.id === stage) : null;
-        // Mixed: one call per level, split by the pool's configured distribution.
-        const dist = pools
-          ? (await pools.configFor({ topicId: topicIds[0], subjectId: subjectOf(topicIds[0]) })).distribution
-          : { easy: 0.3, medium: 0.4, hard: 0.3 };
-        const plan = (difficulty === 'mixed' ? splitCount(aiTarget, dist) : [[difficulty, aiTarget]]).filter(([, n]) => n > 0);
-        // Every level (each in batches, see questionGenerator) AND the stored
-        // part at the same time: the set takes as long as the slowest batch.
-        const [generatedLevels, stored] = await Promise.all([
-          timer.step('ai', () =>
-            Promise.all(
-              plan.map(([level, n]) =>
-                questionGenerator.generate({
-                  // Paper/tier pattern from the official notice, when known (SSC).
-                  exam: (SSC_SCHEMES[exam.id] ?? BANK_SCHEMES[exam.id]) ? { ...exam, scheme: SSC_SCHEMES[exam.id] ?? BANK_SCHEMES[exam.id] } : exam,
-                  stage: stageInfo,
-                  topics,
-                  difficulty: level,
-                  count: n,
-                  language,
-                }),
-              ),
-            ),
-          ),
-          bankPart > 0 ? timer.step('bankPick', () => bank.pickSet({ ...bankFilter, count: bankPart, seenIds, repeatOrder, budget })) : [],
-        ]);
-        const anyPreview = generatedLevels.some((g) => g.isPreview);
-        const generatedAll = generatedLevels.flatMap((g) => g.questions);
-        model = generatedLevels.find((g) => g.model)?.model ?? null;
-        isPreview = anyPreview && generatedAll.length > 0;
-        questions = anyPreview
-          ? generatedAll
-          : await timer.step('save', () => bank.add(generatedAll, {
-            examId: exam.id,
-            language,
-            model,
-            stage,
-            pools,
-            // One canonical record, mapped to every exam whose syllabus has this topic.
-            examsOf: examsForTopic,
-            // Subject tag for the shared bank (mock tests pick by subject).
-            subjectOf,
-            // Returned in the student's language; a question whose translation
-            // failed is stored (English, Hindi pending) but not served in Hindi.
-            serveIn: language,
-          }));
-        aiCount = anyPreview ? 0 : questions.length;
-        // Stored questions (unseen first) next to the new ones; never the same question twice.
-        if (stored.length && questions.length > 0) {
-          const fresh = stored.filter((q) => !questions.some((x) => x.bankId && x.bankId === q.bankId));
-          repeats = stored.repeats ?? 0;
-          bankCount = fresh.length;
-          questions = [...fresh, ...questions];
-        }
-      }
+      questions = await timer.step('bankPick', () => bank.pickSet({ ...bankFilter, count: body.count, seenIds, repeatOrder, budget }));
+      repeats = questions.repeats ?? 0;
+      if (!questions.length) throw httpError(404, 'Questions for this topic are coming soon.', 'coming_soon');
+      bankCount = questions.length;
     } catch (err) {
-      logSet({ outcome: 'error', code: err.code ?? null, aiTarget, bankPart });
+      logSet({ outcome: 'error', code: err.code ?? null });
       await subscription.release(reservation);
       throw err;
     }
@@ -833,7 +743,7 @@ export function createApp({
       questions = questions.filter((q) => !wrongLang.includes(q));
     }
     // AI quota counts only questions the AI actually wrote (stored top-ups are free).
-    const unusedQuestions = source === 'ai' && !isPreview ? body.count - aiCount : body.count - questions.length;
+    const unusedQuestions = body.count - questions.length;
     if (questions.length === 0) {
       await subscription.release(reservation);
     } else if (unusedQuestions > 0) {
@@ -921,7 +831,7 @@ export function createApp({
       generations: 1,
       questionsGenerated: aiCount,
     });
-    logSet({ outcome: 'ok', delivered: questions.length, fromBank: bankCount, fromAi: aiCount, aiTarget, poolFull, preview: isPreview });
+    logSet({ outcome: 'ok', delivered: questions.length, fromBank: bankCount, fromAi: aiCount, preview: isPreview });
     res.status(201).json(toPublicSession(session));
   });
 
@@ -1236,67 +1146,7 @@ export function createApp({
     return pending;
   }
 
-  // Generates notes with Gemini, validates them and saves them automatically.
-  // 201 only after the note is stored in MongoDB.
-  api.post('/notes/generate', requireAuth, async (req, res) => {
-    const body = NotesBody.parse(req.body);
-    const exam = findExam(body.examId);
-    if (!exam) throw httpError(404, 'Unknown exam');
-    if (body.nodeId) return conceptNotes(req, res, exam, body);
-    if (!body.topicId) throw httpError(400, 'Select a topic');
-    // A syllabus topic, or a curated unit of a broad topic.
-    const found = findLearningItem(exam.id, body.topicId);
-    if (!found) throw httpError(400, `Topic ${body.topicId} is not in the ${exam.name} syllabus`);
-
-    const previous = await notes.findByRequestKey(req.user._id, body.requestKey);
-    if (previous) return res.status(201).json(toPublicNote(previous));
-
-    await notesQuota.check(req.user._id);
-    const sections = [...new Set(body.sections)];
-    const { item } = found;
-    const subject = found.subject;
-    const isUnit = item.unitName !== null;
-    const topic = { id: item.id, name: isUnit ? `${item.topicName}: ${item.unitName}` : item.name };
-    const { content, model } = await generateOnce(req.user._id, body.requestKey, () => notesGenerator.generate({
-      exam,
-      subject,
-      topic,
-      unitOf: isUnit
-        ? {
-            topicName: item.topicName,
-            otherUnits: found.path.items.filter((i) => i.topicId === item.topicId && i.id !== item.id).map((i) => i.name),
-          }
-        : null,
-      language: body.language,
-      level: body.level,
-      sections,
-      coverage: body.coverage,
-      subjectGuide: templateFor(subject.id, item.id).guide,
-      scope: isUnit ? `${item.topicName} › ${item.unitName}` : item.name,
-    }));
-    // Never store unchecked AI output. "What to study next" always comes from
-    // the syllabus path (real topic ids), never from the AI.
-    const checked = validateNoteContent(content, sections, { coverage: body.coverage });
-    checked.nextTopics = found.next.map((n) => ({ id: n.id, name: n.unitName ? `${n.topicName}: ${n.unitName}` : n.name }));
-    const { note, created } = await notes.create({
-      userId: req.user._id,
-      requestKey: body.requestKey ?? null,
-      exam,
-      subject,
-      topic,
-      parentTopic: isUnit ? { id: item.topicId, name: item.topicName } : null,
-      unitName: isUnit ? item.unitName : null,
-      language: body.language,
-      level: body.level,
-      sections,
-      content: checked,
-      model,
-      extra: { coverage: body.coverage },
-    });
-    // A retry that joined the same generation finds the note already saved: count once.
-    if (created) await notesQuota.record(req.user._id, { topicId: item.id });
-    res.status(201).json(toPublicNote(note));
-  });
+  // POST /notes/generate removed: student AI generation replaced by admin-published content (contentRoutes.js).
 
   /**
    * Notes for one syllabus-tree node of any subject (concept, or a parent for
@@ -1387,21 +1237,7 @@ export function createApp({
     };
   }
 
-  registerNotesStream(api, {
-    requireAuth,
-    findExam,
-    resolveNotesTarget,
-    parseBody: (b) => NotesBody.parse({ ...b, coverage: 'complete' }),
-    notes,
-    notesQuota,
-    notesGenerator,
-    notesCache,
-    toPublicNote,
-    aiErrorInfo,
-    // Cross-server lease: one AI generation per shared notes key even with several backends.
-    leases: sectionJobs ?? null,
-    ...(notesStreamOptions ?? {}),
-  });
+  // POST /notes/generate/stream (registerNotesStream) removed: student AI generation replaced by admin-published content (contentRoutes.js).
 
   async function conceptNotes(req, res, exam, body) {
     const tree = syllabusOfNode(body.nodeId, exam.id);
@@ -1478,41 +1314,7 @@ export function createApp({
     language: z.enum(['en', 'hi']).default('en'),
   });
 
-  api.post('/notes/topic-summary', requireAuth, summaryLimiter, async (req, res) => {
-    const body = SummaryBody.parse(req.body);
-    const exam = findExam(body.examId);
-    if (!exam) throw httpError(404, 'Unknown exam');
-    let target;
-    if (body.nodeId) {
-      const tree = syllabusOfNode(body.nodeId, exam.id);
-      if (!tree?.hasExam(exam.id) || !tree.isApplicable(exam.id, body.nodeId)) {
-        throw httpError(400, `${body.nodeId} is not in the ${exam.name} syllabus`, 'INVALID_NODES');
-      }
-      const path = tree.pathOf(body.nodeId);
-      const subjectName = getSyllabus(exam.id)?.subjects.find((s) => s.id === tree.subjectId)?.name ?? tree.subjectId;
-      target = {
-        id: body.nodeId,
-        subject: { id: tree.subjectId, name: subjectName },
-        path: path.map((p) => p.titleEn).join(' › '),
-        scope: subtreeText(tree, exam.id, body.nodeId, 60),
-      };
-    } else if (body.topicId) {
-      const found = findLearningItem(exam.id, body.topicId);
-      if (!found) throw httpError(400, `Topic ${body.topicId} is not in the ${exam.name} syllabus`);
-      const name = found.item.unitName ? `${found.item.topicName} › ${found.item.unitName}` : found.item.name;
-      target = { id: found.item.id, subject: found.subject, path: name, scope: `- ${name}` };
-    } else {
-      throw httpError(400, 'Select a topic');
-    }
-    if (!topicSummaries || !summaryGenerator) throw httpError(503, 'Topic summaries are not available', 'NO_SUMMARY');
-
-    const key = TopicSummaryStore.key({ examId: exam.id, id: target.id, language: body.language });
-    const cached = await topicSummaries.get(key);
-    if (cached) return res.json({ id: target.id, source: 'cache', summary: cached.summary });
-    const { summary, model } = await summaryGenerator.generate({ exam, subject: target.subject, path: target.path, scope: target.scope, language: body.language });
-    const doc = await topicSummaries.put(key, { examId: exam.id, nodeId: target.id, language: body.language, summary, model });
-    res.json({ id: target.id, source: 'ai', summary: doc.summary });
-  });
+  // POST /notes/topic-summary removed: student AI generation replaced by admin-published content (contentRoutes.js).
 
   const NotesQuery = z.object({
     category: Category,
@@ -1610,6 +1412,7 @@ export function createApp({
   const adminIds = new Set(config.adminUserIds ?? []);
   const isAdmin = (user) => accessOf(user, adminIds).role !== 'user';
   if (adminDb) registerAdminRoutes(api, { requireAuth, httpError, db: adminDb, adminIds });
+  if (adminDb && content) registerContentRoutes(api, { requireAuth, httpError, adminIds, content, db: adminDb });
   if (adminDb && paperBank) registerPaperRoutes(api, { requireAuth, httpError, adminIds, papers: paperBank, sessions: adminDb.sessions, results: adminDb.results });
 
   // Universal mock tests + shared-bank moderation (src/services/mockTests.js).
@@ -2173,175 +1976,7 @@ export function createApp({
 
   // Opens a section: the student's saved copy → shared cache (free) → new AI
   // generation (counts toward AI_NOTES_PER_HOUR only when it succeeds).
-  api.post('/notes/sections/generate', requireAuth, async (req, res) => {
-    const body = SectionBody.parse(req.body);
-    const ctx = resolveOutline(req, body.examId, body.unitId);
-    const { exam, found, outline } = ctx;
-    const chapter = outline.chapters.find((c) => c.id === body.chapterId);
-    const section = chapter?.sections.find((s) => s.id === body.sectionId);
-    if (!section) throw httpError(404, 'Section not found in this outline');
-    const unapproved = outline.status !== 'approved' || chapter.status === 'draft' || section.status === 'draft';
-    if (unapproved && !isAdmin(req.user)) {
-      throw httpError(403, 'This outline is not approved yet.', 'OUTLINE_NOT_APPROVED');
-    }
-    // e.g. current affairs: content must come from a dated, verified source.
-    if (chapter.requiresVerifiedSource) {
-      throw httpError(409, 'This section needs a verified source and cannot be generated by AI alone.', 'VERIFIED_SOURCE_REQUIRED');
-    }
-    const userId = req.user._id;
-    const where = { unitId: outline.unitId, chapterId: chapter.id, sectionId: section.id, language: body.language, mode: body.mode };
-
-    const previous = await notes.findByRequestKey(userId, body.requestKey);
-    if (previous) return res.status(201).json({ ...toPublicNote(previous), source: 'saved' });
-    if (!body.regenerate) {
-      const saved = await notes.findSectionNote(userId, where);
-      if (saved) return res.json({ ...toPublicNote(saved), source: 'saved' });
-    }
-
-    const preview = ctx.preview;
-    const key = cacheKeyOf(outline, chapter.id, section.id, body.language, body.mode, preview);
-    const itemId = sectionItemId(outline.unitId, chapter.id, section.id);
-    const statuses = preview ? PREVIEW_STATUSES : STUDENT_STATUSES;
-    let entry = body.regenerate ? null : await sectionCache.current(key, { statuses });
-    let source = 'cache';
-    if (!entry) {
-      await notesQuota.check(userId);
-      const shared = !body.regenerate && inflight.get(key);
-      try {
-        if (shared) {
-          entry = await shared; // someone else's in-flight generation: free
-        } else {
-          // One generator per section across ALL servers (lease in section_jobs).
-          const owner = crypto.randomUUID();
-          if (!(await sectionJobs.acquire(key, owner, { unitId: outline.unitId }))) {
-            return res.status(202).json({ status: 'generating', retryAfterSeconds: 10 });
-          }
-          // Coverage contract (approved; drafts only in admin preview).
-          const manifest = findManifest(itemId, { includeDrafts: preview });
-          const job = (async () => {
-            try {
-              const g = await sectionGenerator.generate({
-                exam,
-                subject: found.subject,
-                unitName: found.item.unitName,
-                outline,
-                chapter,
-                section,
-                language: body.language,
-                mode: body.mode,
-                manifest,
-              });
-              // Passed every automatic check → published (AI-checked, not
-              // human-reviewed). From a draft outline/manifest → review only.
-              // Fallback (Flash-Lite) sections are never published for good: review first.
-              const status = unapproved || manifest?.status === 'draft' || isLiteModel(String(g.model ?? '')) ? 'ready_for_review' : 'published';
-              const stored = await sectionCache.put(key, {
-                content: g.content,
-                quality: g.quality,
-                model: g.model,
-                unitId: outline.unitId,
-                status,
-                meta: {
-                  versions: {
-                    syllabus: SYLLABUS_VERSION,
-                    outline: outline.version,
-                    manifest: manifest?.version ?? 0,
-                    prompt: SECTION_PROMPT_VERSION,
-                    schema: SECTION_SCHEMA_VERSION,
-                  },
-                  coverageBasis: g.quality.coverageBasis ?? (manifest ? 'manifest' : 'structure_only'),
-                  verification: g.quality.coverage?.verification ?? 'unverified',
-                  sourceRefs: manifest?.sources ?? [],
-                  repairAttempts: g.repairAttempts ?? 0,
-                },
-              });
-              await sectionJobs.finish(key, owner, { state: 'done', repairAttempts: g.repairAttempts ?? 0 });
-              return stored;
-            } catch (err) {
-              await sectionJobs.finish(key, owner, {
-                state:
-                  err.code === 'CONTENT_INCOMPLETE'
-                    ? 'incomplete'
-                    : err instanceof GenerationError
-                      ? 'validation_failed'
-                      : 'failed',
-                error: err.message,
-                missing: err.coverage
-                  ? { concepts: err.coverage.concepts.missing, facts: err.coverage.facts.missing, blocks: err.coverage.blocks.missing }
-                  : null,
-                repairAttempts: err.repairAttempts ?? 0,
-              });
-              throw err;
-            }
-          })();
-          if (!body.regenerate) inflight.set(key, job);
-          try {
-            entry = await job;
-          } finally {
-            if (inflight.get(key) === job) inflight.delete(key);
-          }
-          source = 'ai';
-          await notesQuota.record(userId, { unitId: outline.unitId, sectionItemId: itemId });
-        }
-      } catch (err) {
-        await progress.setSectionState(userId, {
-          category: exam.categoryId,
-          examId: exam.id,
-          subjectId: found.subject.id,
-          unitId: outline.unitId,
-          sectionItemId: itemId,
-          state: 'failed',
-          error: String(err.message).slice(0, 300),
-        });
-        throw err;
-      }
-    }
-    await progress.clearSectionFailure(userId, exam.id, itemId);
-
-    // The student's own copy (never shared). Next topics = next path units.
-    const content = {
-      ...entry.content,
-      nextTopics: found.next.map((n) => ({ id: n.id, name: n.unitName ? `${n.topicName}: ${n.unitName}` : n.name })),
-    };
-    const version = (await notes.countSectionVersions(userId, where)) + 1;
-    const { note } = await notes.create({
-      userId,
-      requestKey: body.requestKey ?? null,
-      exam,
-      subject: found.subject,
-      topic: { id: outline.unitId, name: section.title },
-      parentTopic: { id: found.item.topicId, name: `${outline.title} › ${chapter.title}` },
-      unitName: found.item.unitName,
-      language: body.language,
-      level: 'exam',
-      sections: [],
-      content,
-      model: entry.model,
-      extra: {
-        kind: 'section',
-        outlineUnitId: outline.unitId,
-        outlineVersion: outline.version,
-        chapterId: chapter.id,
-        sectionId: section.id,
-        chapterTitle: chapter.title,
-        sectionTitle: section.title,
-        learningMode: body.mode,
-        sectionVersion: version,
-        cacheId: entry._id,
-        sourceType: 'ai_generated',
-        sourceReferences: [],
-        quality: entry.quality,
-      },
-    });
-    res.status(201).json({
-      ...toPublicNote(note),
-      source,
-      contentStatus: entry.status,
-      review: entry.review ?? 'auto',
-      coverageBasis: entry.coverageBasis ?? entry.quality?.coverageBasis ?? 'structure_only',
-      verification: entry.verification ?? 'unverified',
-    });
-  });
+  // POST /notes/sections/generate removed: student AI generation replaced by admin-published content (contentRoutes.js).
 
   // Shared generation status of one section (for "Generating…" / retry).
   api.get('/notes/sections/status', requireAuth, async (req, res) => {

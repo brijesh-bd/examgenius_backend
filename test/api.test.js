@@ -5,6 +5,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createApp } from '../src/app.js';
+import { seedForRequest } from './helpers/bankSeed.js';
 import { connectDb } from '../src/db.js';
 import { UserStore } from '../src/services/userStore.js';
 import { PracticeStore, scoreSession } from '../src/services/practiceStore.js';
@@ -188,6 +189,8 @@ after(async () => {
 });
 
 async function call(method, path, body, token, root = base) {
+  // Practice is bank-only: put questions for the scope into the bank first (as the admin generator would).
+  if (method === 'POST' && path === '/questions/generate' && body) await seedForRequest(db, body);
   const res = await fetch(root + path, {
     method,
     headers: {
@@ -286,7 +289,7 @@ test('generate returns a session WITHOUT answers; answer key stays in MongoDB', 
   assert.ok(r.body.sessionId);
   assert.ok(r.body.questions.length > 0);
   assert.equal(r.body.timeLimitSeconds, r.body.questions.length * 60);
-  assert.equal(r.body.isPreview, true);
+  assert.equal(r.body.isPreview, false); // bank-only: stored questions, never samples
   for (const q of r.body.questions) {
     assert.equal(q.correctIndex, undefined);
     assert.equal(q.explanation, undefined);
@@ -644,151 +647,10 @@ const aiTopics = [
 ];
 const freshAi = (extra = {}) => ({ source: 'ai', topicIds: [aiTopics.shift()], ...extra });
 
-test('bank source: stored questions only — never AI; repeats allowed; 409 when too few', async () => {
-  const a = await reg('8000000001');
-  const b = await reg('8000000002');
-  const before = fakeAi.calls;
-
-  // A generates with AI → 5 questions enter the shared bank.
-  const first = await gen(a, { source: 'ai' });
-  assert.equal(first.status, 201);
-  assert.equal(first.body.isPreview, false);
-  assert.equal(first.body.questionSource, 'ai');
-  assert.equal(fakeAi.calls, before + 1);
-  assert.equal(await db.questionBank.countDocuments({ topicId: 'quant.percentage', difficulty: 'hard' }), 5);
-
-  // B practises from the bank: same questions, no AI call, no answers leak.
-  const avail = await strict('GET', '/questions/bank/availability?examId=ssc_cgl&topicIds=quant.percentage&difficulty=hard', undefined, b);
-  // Topic mode (no node scope): every question is direct (direct / inherited added in Step 3.0).
-  assert.deepEqual(avail.body, { available: 5, unseen: 5, direct: 5, inherited: 0 });
-  const forB = await gen(b);
-  assert.equal(forB.status, 201);
-  assert.equal(forB.body.questionSource, 'bank');
-  assert.equal(fakeAi.calls, before + 1);
-  assert.deepEqual(forB.body.questions.map((q) => q.question).sort(), first.body.questions.map((q) => q.question).sort());
-  assert.equal(forB.body.questions[0].correctIndex, undefined);
-
-  // A has seen all 5: the bank still serves them (repeats), never AI.
-  const againA = await gen(a);
-  assert.equal(againA.status, 201);
-  assert.equal(fakeAi.calls, before + 1);
-
-  // Asking for more than the bank holds: refused up front, nothing counted.
-  const c = await reg('8000000008');
-  const tooMany = await gen(c, { count: 6 });
-  assert.equal(tooMany.status, 409);
-  assert.equal(tooMany.body.code, 'BANK_INSUFFICIENT');
-  assert.equal(tooMany.body.details.available, 5);
-  assert.equal(tooMany.body.details.requested, 6);
-  assert.equal(tooMany.body.details.aiAvailableNow, true, 'offers the permitted alternative');
-  assert.equal(fakeAi.calls, before + 1, 'no silent AI top-up');
-  assert.equal((await strict('GET', '/subscription', undefined, c)).body.usageToday.sets, 0);
-});
-
-test('free: 2 sets/day in total, at most 1 of them AI', async () => {
-  // 1 bank + 1 AI = allowed; a third set = DAILY_SETS.
-  const t = await reg('8000000003');
-  assert.equal((await gen(t)).status, 201);
-  assert.equal((await gen(t, freshAi())).status, 201);
-  const third = await gen(t);
-  assert.equal(third.status, 403);
-  assert.equal(third.body.code, 'DAILY_SETS');
-  assert.equal(third.body.details.max, 2);
-  assert.ok(Date.parse(third.body.details.resetsAt) > Date.now());
-  const status = (await strict('GET', '/subscription', undefined, t)).body;
-  assert.equal(status.tier, 'free');
-  assert.deepEqual(status.usageToday, { sets: 2, aiSets: 1, questions: 10 });
-  assert.deepEqual(status.remainingToday, { sets: 0, aiSets: 0, questions: null });
-  assert.equal(status.limits.aiSetsPerDay, 1);
-  assert.equal(status.limits.customCount, false);
-
-  // 2 AI sets = not allowed (the second is refused, the first still counts).
-  const u = await reg('8000000009');
-  assert.equal((await gen(u, freshAi())).status, 201);
-  const secondAi = await gen(u, freshAi());
-  assert.equal(secondAi.status, 403);
-  assert.equal(secondAi.body.code, 'DAILY_AI_SETS');
-  // …but a bank set is still allowed (2 in total).
-  assert.equal((await gen(u)).status, 201);
-
-  // 2 bank sets = allowed.
-  const v = await reg('8000000010');
-  assert.equal((await gen(v)).status, 201);
-  assert.equal((await gen(v)).status, 201);
-  assert.equal((await gen(v)).body.code, 'DAILY_SETS');
-});
-
-test('free: set size limit; legacy `fresh` = AI source; nothing counted when refused', async () => {
-  const t = await reg('8000000004');
-  for (const count of [5, 10]) {
-    const ok = await gen(t, { count: Math.min(count, 5) });
-    assert.equal(ok.status, 201);
-  }
-  const big = await gen(t, { count: 20 });
-  assert.equal(big.status, 403);
-  assert.equal(big.body.code, 'SET_SIZE');
-  assert.equal(big.body.details.max, 10);
-  assert.equal((await strict('GET', '/subscription', undefined, t)).body.usageToday.sets, 2);
-
-  const w = await reg('8000000011');
-  const legacy = await gen(w, { fresh: true, topicIds: freshAi().topicIds });
-  assert.equal(legacy.status, 201);
-  assert.equal(legacy.body.questionSource, 'ai');
-});
-
 test('a plan without AI credits: AI_NOT_IN_PLAN, no usage', async () => {
   const subs = new SubscriptionService(db, plans({ aiSetsPerDay: 0 }));
   const u = await db.users.findOne({ mobile: '8000000011' });
   await assert.rejects(subs.reserveGeneration(u, { count: 5, source: 'ai' }), (e) => e.code === 'AI_NOT_IN_PLAN');
-});
-
-test('duplicate taps: same requestKey → one set, counted once', async () => {
-  const t = await reg('8000000012');
-  const body = freshAi({ requestKey: 'dup-key-0001' });
-  const [x, y] = await Promise.all([gen(t, body), gen(t, body)]);
-  assert.equal(x.status, 201);
-  assert.equal(y.status, 201);
-  assert.equal(x.body.sessionId, y.body.sessionId);
-  const usage = (await strict('GET', '/subscription', undefined, t)).body.usageToday;
-  assert.equal(usage.sets, 1);
-  assert.equal(usage.aiSets, 1);
-});
-
-test('a failed AI call gives the quota back (set and AI credit)', async () => {
-  const t = await reg('8000000005');
-  fakeAi.failNext = true;
-  const r = await gen(t, { source: 'ai', topicIds: ['quant.ratio_proportion'] });
-  assert.equal(r.status, 503);
-  const usage = (await strict('GET', '/subscription', undefined, t)).body.usageToday;
-  assert.equal(usage.sets, 0);
-  assert.equal(usage.aiSets, 0);
-});
-
-test('trial / Pro: up to 40 questions, no 2-set cap, AI sets without a separate cap', async () => {
-  const t = await reg('8000000006');
-  const s0 = (await strict('GET', '/subscription', undefined, t)).body;
-  assert.equal(s0.trialAvailable, true);
-  assert.equal(s0.limits.maxQuestionsPerSet, 10);
-
-  const s1 = (await strict('POST', '/subscription/trial', undefined, t)).body;
-  assert.equal(s1.tier, 'pro');
-  assert.equal(s1.source, 'trial');
-  assert.equal(s1.trialAvailable, false);
-  assert.equal(s1.limits.maxQuestionsPerSet, 40);
-  assert.equal(s1.limits.customCount, true);
-  assert.equal(s1.limits.aiSetsPerDay, null);
-  const days = (Date.parse(s1.expiresAt) - Date.now()) / 86_400_000;
-  assert.ok(days > 6.9 && days <= 7);
-  assert.equal((await strict('POST', '/subscription/trial', undefined, t)).status, 409);
-
-  for (const count of [10, 20, 30, 40]) {
-    assert.equal((await gen(t, freshAi({ count }))).status, 201, `${count} questions`);
-  }
-  assert.equal((await gen(t, { source: 'ai', count: 41 })).status, 400);
-  const usage = (await strict('GET', '/subscription', undefined, t)).body;
-  assert.equal(usage.usageToday.questions, 100);
-  assert.equal(usage.remainingToday.questions, 200);
-  assert.equal(usage.remainingToday.sets, null);
 });
 
 test('Pro fair use: 300 questions/day → DAILY_QUESTIONS', async () => {
@@ -851,17 +713,6 @@ test('Last Practice config is stored on the account and restored', async () => {
   assert.equal((await strict('GET', '/practice/last-config?examId=ssc_cgl', undefined, t)).body.config.count, 5);
 });
 
-test('quick practice: mixed set across the exam syllabus, no topics needed', async () => {
-  const t = await reg('8000000015');
-  const r = await gen(t, { mode: 'quick', topicIds: [], source: 'ai', count: 8, difficulty: 'medium' });
-  assert.equal(r.status, 201);
-  assert.equal(r.body.questions.length, 8);
-  const subjects = new Set(examSubjects.ssc_cgl.map((s) => s.name));
-  assert.ok(r.body.subjects.length >= 2, 'mixes subjects');
-  assert.ok(r.body.subjects.every((s) => subjects.has(s)));
-  assert.equal((await gen(t, { mode: 'topics', topicIds: [] })).status, 400);
-});
-
 test('free: saved practice cap; re-saving the same result is still allowed', async () => {
   const t = await reg('8000000007');
   const s1 = (await gen(t)).body;
@@ -878,7 +729,8 @@ test('free: saved practice cap; re-saving the same result is still allowed', asy
 test('grantPro extends from the current expiry; expired Pro falls back to Free', async () => {
   let now = new Date('2026-11-21T10:00:00Z');
   const subs = new SubscriptionService(db, strictConfig.plans, () => now);
-  const u = await db.users.findOne({ mobile: '8000000001' });
+  await reg('8000000099');
+  const u = await db.users.findOne({ mobile: '8000000099' });
   await subs.grantPro(u._id, 30);
   const once = await db.users.findOne({ _id: u._id });
   await subs.grantPro(u._id, 30);
@@ -909,74 +761,6 @@ test('topic stats aggregate across results', async () => {
 
 // ── AI Study Notes ──────────────────────────────────────────────────────────
 
-test('notes: generate validates, saves automatically, never overwrites', async () => {
-  const topicId = examSubjects.rrb_ntpc[0].topics[0].id;
-  const req = { examId: 'rrb_ntpc', topicId, language: 'en', level: 'exam', sections: ['explanation', 'mcqs', 'graphs'] };
-
-  const unauth = await call('POST', '/notes/generate', req);
-  assert.equal(unauth.status, 401);
-  const badTopic = await call('POST', '/notes/generate', { ...req, topicId: 'nope.x' }, token);
-  assert.equal(badTopic.status, 400);
-
-  const a = await call('POST', '/notes/generate', { ...req, requestKey: 'notes-key-0001' }, token);
-  assert.equal(a.status, 201);
-  assert.equal(a.body.category, 'railway');
-  assert.equal(a.body.topicId, topicId);
-  assert.equal(a.body.contentVersion, 1);
-  assert.equal(a.body.generationModel, 'fake-notes');
-  assert.equal(a.body.content.mcqs.length, 1, 'broken MCQ dropped');
-  assert.equal(a.body.content.graphs.length, 0, 'one-point graph dropped');
-  assert.deepEqual(a.body.content.tips, [], 'unrequested section dropped');
-
-  // Retry with the same key → same note, no second AI call.
-  const calls = fakeNotes.calls;
-  const again = await call('POST', '/notes/generate', { ...req, requestKey: 'notes-key-0001' }, token);
-  assert.equal(again.body.id, a.body.id);
-  assert.equal(fakeNotes.calls, calls);
-
-  // Same topic again → a new note; the first is untouched.
-  const b = await call('POST', '/notes/generate', req, token);
-  assert.notEqual(b.body.id, a.body.id);
-  assert.equal((await call('GET', `/notes/${a.body.id}`, undefined, token)).status, 200);
-
-  // Failure → error, nothing saved.
-  const before = (await call('GET', '/notes?category=railway', undefined, token)).body.total;
-  fakeNotes.fail = true;
-  const failed = await call('POST', '/notes/generate', req, token);
-  fakeNotes.fail = false;
-  assert.equal(failed.status, 502);
-  assert.equal((await call('GET', '/notes?category=railway', undefined, token)).body.total, before);
-});
-
-test('notes: list per category, search, bookmark, personal note, delete, ownership', async () => {
-  const list = await call('GET', '/notes?category=railway', undefined, token);
-  assert.equal(list.status, 200);
-  assert.ok(list.body.items.length >= 2);
-  assert.equal(list.body.items[0].content, undefined, 'list omits content');
-  assert.equal((await call('GET', '/notes?category=banking', undefined, token)).body.total, 0);
-  assert.equal((await call('GET', '/notes', undefined, token)).status, 400, 'category required');
-
-  const id = list.body.items[0].id;
-  const p = await call('PATCH', `/notes/${id}`, { bookmarked: true, personalNote: 'remember the shortcut' }, token);
-  assert.equal(p.status, 200);
-  assert.equal(p.body.bookmarked, true);
-  const marked = await call('GET', '/notes?category=railway&bookmarked=true', undefined, token);
-  assert.deepEqual(marked.body.items.map((n) => n.id), [id]);
-  const found = await call('GET', '/notes?category=railway&q=shortcut', undefined, token);
-  assert.deepEqual(found.body.items.map((n) => n.id), [id]);
-
-  // Another student can't see, change or delete it.
-  const other = await call('POST', '/auth/register', { ...student, mobile: '9123456780', email: 'other.notes@example.com' });
-  const t2 = other.body.token;
-  await db.users.updateOne({ mobile: '9123456780' }, { $set: { role: 'admin' } }); // previews drafts later
-  assert.equal((await call('GET', `/notes/${id}`, undefined, t2)).status, 404);
-  assert.equal((await call('PATCH', `/notes/${id}`, { bookmarked: false }, t2)).status, 404);
-  assert.equal((await call('DELETE', `/notes/${id}`, undefined, t2)).status, 404);
-
-  assert.equal((await call('DELETE', `/notes/${id}`, undefined, token)).status, 204);
-  assert.equal((await call('GET', `/notes/${id}`, undefined, token)).status, 404);
-});
-
 test('notes: content validation and no-key generator', async () => {
   assert.throws(() => validateNoteContent({ overview: '' }), GenerationError);
   assert.throws(() => validateNoteContent({ overview: 'x' }), GenerationError);
@@ -993,163 +777,7 @@ test('notes: content validation and no-key generator', async () => {
   await assert.rejects(new UnavailableNotesGenerator().generate(), AiServiceError);
 });
 
-test('notes and question generation have separate hourly limits', async () => {
-  const cfg = { ...config, ai: { ...config.ai, generationsPerHour: 1, notesPerHour: 1 } };
-  const [s, root] = await listen(createApp(services(cfg, new SampleQuestionGenerator())));
-  try {
-    const reg = await call('POST', '/auth/register', { ...student, mobile: '9000011111', email: 'limits@example.com' }, undefined, root);
-    const t = reg.body.token;
-    const topicId = examSubjects.rrb_ntpc[0].topics[0].id;
-    const q = { examId: 'rrb_ntpc', topicIds: [topicId], difficulty: 'easy', count: 5, source: 'ai' };
-    const n = { examId: 'rrb_ntpc', topicId, sections: ['explanation'] };
-
-    assert.equal((await call('POST', '/questions/generate', q, t, root)).status, 201);
-    assert.equal((await call('POST', '/questions/generate', q, t, root)).status, 429);
-    // Questions limit used up — notes still allowed (own counter).
-    assert.equal((await call('POST', '/notes/generate', n, t, root)).status, 201);
-    assert.equal((await call('POST', '/notes/generate', n, t, root)).status, 429);
-  } finally {
-    s.close();
-  }
-});
-
-test('notes: summary and facets are per student and per category', async () => {
-  const topics = examSubjects.ssc_cgl.flatMap((s) => s.topics);
-  for (const [topicId, language] of [[topics[0].id, 'en'], [topics[1].id, 'hi']]) {
-    const r = await call('POST', '/notes/generate', { examId: 'ssc_cgl', topicId, language, sections: ['explanation'] }, token);
-    assert.equal(r.status, 201);
-  }
-  const sum = await call('GET', '/notes/summary', undefined, token);
-  assert.equal(sum.status, 200);
-  const ssc = sum.body.categories.find((c) => c.category === 'ssc');
-  assert.equal(ssc.notes, 2);
-  assert.equal(sum.body.total, sum.body.categories.reduce((n, c) => n + c.notes, 0));
-
-  const f = await call('GET', '/notes/facets?category=ssc', undefined, token);
-  assert.deepEqual(f.body.exams.map((e) => e.id), ['ssc_cgl']);
-  assert.equal(f.body.topics.length, 2);
-  assert.ok(f.body.topics.every((t) => t.subjectId && t.examIds.includes('ssc_cgl')));
-  // Railway facets never include SSC exams.
-  const rf = await call('GET', '/notes/facets?category=railway', undefined, token);
-  assert.ok(rf.body.exams.every((e) => e.id !== 'ssc_cgl'));
-  // Filters: language + level + topic.
-  const hi = await call('GET', '/notes?category=ssc&language=hi&level=exam', undefined, token);
-  assert.equal(hi.body.total, 1);
-  const byTopic = await call('GET', `/notes?category=ssc&topicId=${encodeURIComponent(topics[0].id)}`, undefined, token);
-  assert.equal(byTopic.body.total, 1);
-
-  // Another student sees none of it.
-  const other = await call('POST', '/auth/login', { identifier: 'other.notes@example.com', password: student.password });
-  const os = await call('GET', '/notes/summary', undefined, other.body.token);
-  assert.equal(os.body.total, 0);
-  assert.equal((await call('GET', '/notes/facets?category=ssc', undefined, other.body.token)).body.exams.length, 0);
-});
-
-test('notes: hasPersonalNote filter', async () => {
-  const topicId = examSubjects.rrb_ntpc[0].topics[1].id;
-  const n = await call('POST', '/notes/generate', { examId: 'rrb_ntpc', topicId, sections: ['explanation'] }, token);
-  await call('PATCH', `/notes/${n.body.id}`, { personalNote: 'my own words' }, token);
-  const r = await call('GET', '/notes?category=railway&hasPersonalNote=true', undefined, token);
-  assert.ok(r.body.items.some((x) => x.id === n.body.id));
-  assert.ok(r.body.items.every((x) => x.personalNote));
-});
-
-test('library: practice history lists attempts, owner only', async () => {
-  const topicId = examSubjects.rrb_ntpc[0].topics[0].id;
-  const s = await call('POST', '/questions/generate', { examId: 'rrb_ntpc', topicIds: [topicId], difficulty: 'easy', count: 3, source: 'ai' }, token);
-  assert.equal(s.status, 201);
-  const answers = s.body.questions.map((q) => ({ questionId: q.id, selectedIndex: 0 }));
-  for (let i = 0; i < 2; i++) {
-    const session = i === 0 ? s.body : (await call('POST', `/library/sets/${s.body.setId}/start`, {}, token)).body;
-    const sub = await call('POST', `/practice/${session.sessionId}/submit`, { answers: Object.fromEntries(session.questions.map((q) => [q.id, 0])), timeTakenSeconds: 30 }, token);
-    assert.equal(sub.status, 200, JSON.stringify(sub.body));
-  }
-  void answers;
-  const h = await call('GET', `/library/sets/${s.body.setId}/attempts`, undefined, token);
-  assert.equal(h.status, 200);
-  assert.equal(h.body.items.length, 2);
-  assert.ok(h.body.items[0].resultId);
-  assert.equal(h.body.items[0].answers, undefined, 'history carries no answers');
-  const other = await call('POST', '/auth/login', { identifier: 'other.notes@example.com', password: student.password });
-  assert.equal((await call('GET', `/library/sets/${s.body.setId}/attempts`, undefined, other.body.token)).status, 404);
-});
-
 // ── Learning path ───────────────────────────────────────────────────────────
-
-test('learning path: units for broad topics, syllabus-based next topics', async () => {
-  const p = await call('GET', '/learning-path/ibps_so_it/professional_it', undefined, token);
-  assert.equal(p.status, 200);
-  assert.equal(p.body.category, 'banking');
-  const ids = p.body.items.map((i) => i.id);
-  // Data Structures is split into ordered units; no duplicate items.
-  assert.ok(ids.includes('professional_it.data_structures.linked_lists'));
-  assert.ok(!ids.includes('professional_it.data_structures'));
-  assert.equal(new Set(ids).size, ids.length);
-  assert.equal(p.body.completed, 0);
-  assert.equal(p.body.currentId, ids[0]);
-  assert.equal(p.body.items[0].status, 'current');
-  assert.equal(p.body.items[1].status, 'upcoming');
-
-  // Notes for a unit: next topics are the following real path items.
-  const unitId = 'professional_it.data_structures.stacks_queues';
-  const n = await call('POST', '/notes/generate', { examId: 'ibps_so_it', topicId: unitId, sections: ['explanation'] }, token);
-  assert.equal(n.status, 201);
-  assert.equal(n.body.topicName, 'Data Structures: Stacks & Queues');
-  assert.equal(n.body.parentTopicId, 'professional_it.data_structures');
-  assert.equal(n.body.unitName, 'Stacks & Queues');
-  const at = ids.indexOf(unitId);
-  assert.deepEqual(n.body.content.nextTopics.map((t) => t.id), ids.slice(at + 1, at + 4));
-  assert.ok(n.body.content.nextTopics.every((t) => t.name));
-
-  // A whole broad topic is still allowed; its next topic is after its last unit.
-  const whole = await call('POST', '/notes/generate', { examId: 'ibps_so_it', topicId: 'professional_it.data_structures', sections: ['explanation'] }, token);
-  assert.equal(whole.status, 201);
-  assert.equal(whole.body.content.nextTopics[0].id, ids[ids.findLastIndex((i) => i.startsWith('professional_it.data_structures.')) + 1]);
-
-  // Unknown unit / topic from another subject are rejected.
-  assert.equal((await call('POST', '/notes/generate', { examId: 'ibps_so_it', topicId: 'professional_it.data_structures.nope', sections: ['explanation'] }, token)).status, 400);
-  assert.equal((await call('GET', '/learning-path/ibps_so_it/nope', undefined, token)).status, 404);
-  assert.equal((await call('GET', '/learning-path/rrb_ntpc/professional_it', undefined, token)).status, 404);
-
-  // Path shows the note on its item.
-  const p2 = await call('GET', '/learning-path/ibps_so_it/professional_it', undefined, token);
-  const item = p2.body.items.find((i) => i.id === unitId);
-  assert.equal(item.latestNoteId, n.body.id);
-  assert.equal(item.notesCount, 1);
-});
-
-test('learning path: completion progress per student, restored on return', async () => {
-  // Reasoning has no curated outline, so items complete directly.
-  const base = '/learning-path/ibps_po';
-  const first = (await call('GET', `${base}/reasoning`, undefined, token)).body.items;
-  const [a, b] = [first[0].id, first[1].id];
-
-  const r1 = await call('PUT', `${base}/items/${a}`, { completed: true }, token);
-  assert.equal(r1.status, 200);
-  assert.equal(r1.body.completed, 1);
-  assert.equal(r1.body.items[0].status, 'completed');
-  assert.equal(r1.body.currentId, b);
-  // Idempotent.
-  assert.equal((await call('PUT', `${base}/items/${a}`, { completed: true }, token)).body.completed, 1);
-
-  // Restored on a fresh read.
-  const again = await call('GET', `${base}/reasoning`, undefined, token);
-  assert.equal(again.body.completed, 1);
-  assert.ok(again.body.items[0].completedAt);
-
-  // Another student has their own progress and cannot change mine.
-  const other = await call('POST', '/auth/login', { identifier: 'other.notes@example.com', password: student.password });
-  const theirs = await call('GET', `${base}/reasoning`, undefined, other.body.token);
-  assert.equal(theirs.body.completed, 0);
-  assert.equal(theirs.body.items[0].latestNoteId, null, 'never sees my notes');
-
-  // Un-complete; invalid items rejected.
-  assert.equal((await call('PUT', `${base}/items/${a}`, { completed: false }, token)).body.completed, 0);
-  assert.equal((await call('PUT', '/learning-path/ibps_so_it/items/professional_it.data_structures', { completed: true }, token)).status, 404, 'broad topic is not a path item');
-  assert.equal((await call('PUT', `${base}/items/quant.nope`, { completed: true }, token)).status, 404);
-  assert.equal((await call('PUT', `${base}/items/${a}`, { completed: 'yes' }, token)).status, 400);
-  assert.equal((await call('PUT', `${base}/items/${a}`, { completed: true })).status, 401);
-});
 
 // ── Gemini client policy ────────────────────────────────────────────────────
 
@@ -1223,144 +851,6 @@ test('section quality checks per mode', () => {
 });
 
 // ── Outline sections, shared cache, quota, progress ─────────────────────────
-
-test('outline: sections, shared cache across students, quota counts only new AI', async () => {
-  const unit = 'general_awareness.history.ancient';
-  const base = `/notes/outlines/ssc_cgl/${unit}`;
-  const o = await call('GET', `${base}?language=en&mode=complete`, undefined, token);
-  assert.equal(o.status, 200);
-  assert.equal(o.body.status, 'draft');
-  assert.equal(o.body.total, (await import('../src/data/outlines/index.js')).findOutline(unit, { includeDrafts: true }).chapters.reduce((n, c) => n + c.sections.length, 0));
-  assert.equal(o.body.coverageComplete, false);
-  assert.deepEqual(o.body.continue, { chapterId: 'sources', sectionId: 'literary' });
-  assert.equal((await call('GET', `/notes/outlines/ssc_cgl/quant.mensuration.circles`, undefined, token)).body.code, 'NO_OUTLINE');
-  assert.equal((await call('GET', `/notes/outlines/ibps_po/${unit}`, undefined, token)).status, 404, 'not in Banking syllabus');
-
-  const req = { examId: 'ssc_cgl', unitId: unit, chapterId: 'indus_valley', sectionId: 'major_sites', language: 'en', mode: 'complete' };
-  const before = fakeSections.calls;
-  const a = await call('POST', '/notes/sections/generate', req, token);
-  assert.equal(a.status, 201);
-  assert.equal(a.body.source, 'ai');
-  assert.equal(a.body.kind, 'section');
-  assert.equal(a.body.sectionTitle, 'Major sites: location, discoveries and unique features');
-  assert.equal(a.body.learningMode, 'complete');
-  assert.equal(a.body.sourceType, 'ai_generated');
-  assert.equal(a.body.content.keyFacts.length, 12);
-  assert.ok(a.body.content.nextTopics.every((t) => t.id), 'next topics from syllabus path');
-  assert.equal(fakeSections.calls, before + 1);
-
-  // Same student again → their saved copy, no AI.
-  const again = await call('POST', '/notes/sections/generate', req, token);
-  assert.equal(again.body.source, 'saved');
-  assert.equal(again.body.id, a.body.id);
-
-  // Another student → shared cache: own record, no AI call, no quota.
-  const other = await call('POST', '/auth/login', { identifier: 'other.notes@example.com', password: student.password });
-  const t2 = other.body.token;
-  const b = await call('POST', '/notes/sections/generate', req, t2);
-  assert.equal(b.status, 201);
-  assert.equal(b.body.source, 'cache');
-  assert.notEqual(b.body.id, a.body.id, 'own study-note record');
-  assert.equal(b.body.personalNote, '');
-  assert.equal(fakeSections.calls, before + 1);
-
-  // Hindi or another mode is a different cache entry.
-  const hi = await call('POST', '/notes/sections/generate', { ...req, language: 'hi' }, t2);
-  assert.equal(hi.body.source, 'ai');
-
-  // Personal data stays private: my personal note is not in the other copy.
-  await call('PATCH', `/notes/${a.body.id}`, { personalNote: 'mine', bookmarked: true }, token);
-  const theirs = await call('GET', `/notes/${b.body.id}`, undefined, t2);
-  assert.equal(theirs.body.personalNote, '');
-  assert.equal(theirs.body.bookmarked, false);
-  assert.equal((await call('GET', `/notes/${a.body.id}`, undefined, t2)).status, 404);
-
-  // Regenerate → new AI version; previous version kept.
-  const r = await call('POST', '/notes/sections/generate', { ...req, regenerate: true }, token);
-  assert.equal(r.body.source, 'ai');
-  assert.equal(r.body.sectionVersion, 2);
-  assert.equal((await call('GET', `/notes/${a.body.id}`, undefined, token)).status, 200);
-});
-
-test('quota exhausted: 503 AI_QUOTA_EXHAUSTED, nothing saved, not counted', async () => {
-  const unit = 'general_awareness.history.ancient';
-  const req = { examId: 'ssc_cgl', unitId: unit, chapterId: 'vedic', sectionId: 'later_vedic', language: 'en', mode: 'quick' };
-  const quotaBefore = await db.aiGenerationLog.countDocuments({});
-  const notesBefore = await db.studyNotes.countDocuments({});
-  fakeSections.failNext = Object.assign(new AiServiceError('HTTP 429 RESOURCE_EXHAUSTED', true), { quotaExhausted: true, retryAfterSeconds: 3600 });
-  const r = await call('POST', '/notes/sections/generate', req, token);
-  assert.equal(r.status, 503);
-  assert.equal(r.body.code, 'AI_QUOTA_EXHAUSTED');
-  assert.equal(r.body.details.retryAfterSeconds, 3600);
-  assert.equal(await db.aiGenerationLog.countDocuments({}), quotaBefore, 'not counted');
-  assert.equal(await db.studyNotes.countDocuments({}), notesBefore, 'nothing saved');
-});
-
-test('outline: failures are recorded, free, and retryable; progress and coverage', async () => {
-  const unit = 'general_awareness.history.ancient';
-  const req = { examId: 'ssc_cgl', unitId: unit, chapterId: 'vedic', sectionId: 'aryans', language: 'en', mode: 'complete' };
-  const quotaBefore = await db.aiGenerationLog.countDocuments({});
-  fakeSections.failNext = Object.assign(new GenerationError('The generated section was incomplete (words 10/1100).'), { transient: true });
-  const f = await call('POST', '/notes/sections/generate', req, token);
-  assert.equal(f.status, 502);
-  assert.equal(await db.aiGenerationLog.countDocuments({}), quotaBefore, 'failure is not counted');
-  let o = await call('GET', `/notes/outlines/ssc_cgl/${unit}?mode=complete`, undefined, token);
-  const sec = o.body.chapters.find((c) => c.id === 'vedic').sections.find((s) => s.id === 'aryans');
-  assert.equal(sec.state, 'failed');
-  assert.match(sec.error, /incomplete/);
-
-  // Retry succeeds → generated; failure cleared.
-  assert.equal((await call('POST', '/notes/sections/generate', req, token)).status, 201);
-  o = await call('GET', `/notes/outlines/ssc_cgl/${unit}?mode=complete`, undefined, token);
-  assert.equal(o.body.chapters.find((c) => c.id === 'vedic').sections.find((s) => s.id === 'aryans').state, 'generated');
-
-  // Cannot mark an ungenerated section complete.
-  const notYet = await call('PUT', '/notes/sections/progress', { ...req, sectionId: 'early_vedic', completed: true }, token);
-  assert.equal(notYet.status, 409);
-  assert.equal(notYet.body.code, 'SECTION_NOT_GENERATED');
-
-  const p = await call('PUT', '/notes/sections/progress', { ...req, completed: true }, token);
-  assert.equal(p.status, 200);
-  const vedic = p.body.chapters.find((c) => c.id === 'vedic');
-  assert.equal(vedic.completed, 1);
-  assert.equal(vedic.complete, false, 'chapter not complete until every section is');
-  assert.equal(p.body.coverageComplete, false);
-
-  // The unit cannot be marked complete on the learning path until all sections are.
-  const unitDone = await call('PUT', `/learning-path/ssc_cgl/items/${unit}`, { completed: true }, token);
-  assert.equal(unitDone.status, 409);
-  assert.equal(unitDone.body.code, 'COVERAGE_INCOMPLETE');
-
-  // Progress is per student.
-  const other = await call('POST', '/auth/login', { identifier: 'other.notes@example.com', password: student.password });
-  const theirs = await call('GET', `/notes/outlines/ssc_cgl/${unit}?mode=complete`, undefined, other.body.token);
-  assert.equal(theirs.body.completed, 0);
-});
-
-test('notes quota: only successful new generations count; cache is free', async () => {
-  const cfg = { ...config, ai: { ...config.ai, notesPerHour: 1 } };
-  const [srv, root] = await listen(createApp(services(cfg, new SampleQuestionGenerator())));
-  try {
-    const reg = await call('POST', '/auth/register', { ...student, mobile: '9000022222', email: 'quota@example.com' }, undefined, root);
-    const t = reg.body.token;
-    await db.users.updateOne({ mobile: '9000022222' }, { $set: { role: 'admin' } }); // draft outline preview
-    const unit = 'general_awareness.history.ancient';
-    const req = { examId: 'ssc_cgl', unitId: unit, chapterId: 'gupta', sectionId: 'samudragupta', language: 'en', mode: 'quick' };
-    fakeSections.failNext = new GenerationError('bad');
-    assert.equal((await call('POST', '/notes/sections/generate', req, t, root)).status, 502);
-    assert.equal((await call('POST', '/notes/sections/generate', req, t, root)).status, 201, 'failure did not use the quota');
-    const next = { ...req, sectionId: 'chandragupta_ii' };
-    const blocked = await call('POST', '/notes/sections/generate', next, t, root);
-    assert.equal(blocked.status, 429);
-    assert.equal(blocked.body.code, 'NOTES_HOURLY');
-    // A section already in the shared cache is still served when the quota is used up.
-    const cached = await call('POST', '/notes/sections/generate', { ...req, chapterId: 'indus_valley', sectionId: 'major_sites', mode: 'complete' }, t, root);
-    assert.equal(cached.status, 201);
-    assert.equal(cached.body.source, 'cache');
-  } finally {
-    srv.close();
-  }
-});
 
 test('section cache: invalidation stops serving; new revision created', async () => {
   const cache = new SectionCache(db);
@@ -1439,38 +929,6 @@ test('gemini client: project-wide quota exhausted (429) is logged, never retried
     assert.equal(err.quota.violations[0].id, 'GenerateRequestsPerDayPerProject-FreeTier');
     assert.ok(logs.some((m) => m.includes('quota exhausted') && m.includes('generate_content_free_tier_requests')));
   }
-});
-
-test('draft outlines: map to real syllabus topics, unique ids, nothing published', async () => {
-  const { OUTLINES, findOutline } = await import('../src/data/outlines/index.js');
-  const { learningItems } = await import('../src/services/examService.js');
-  // Every path item id of every exam/subject.
-  const pathIds = new Set();
-  for (const [examId, subjects] of Object.entries(examSubjects)) {
-    for (const s of subjects) for (const i of learningItems(examId, s.id).items) pathIds.add(i.id);
-  }
-  for (const o of OUTLINES) {
-    assert.equal(o.status, 'draft', `${o.title} must stay a draft until approved`);
-    assert.equal(findOutline(o.unitId ?? o.chapters[0].topicId), null, 'drafts are hidden from students');
-    const chapterIds = o.chapters.map((c) => c.id);
-    assert.equal(new Set(chapterIds).size, chapterIds.length, `${o.title}: duplicate chapter id`);
-    for (const c of o.chapters) {
-      const target = c.topicId ?? o.unitId;
-      assert.ok(pathIds.has(target), `${o.title} › ${c.title}: ${target} is not a syllabus learning item`);
-      const ids = c.sections.map((x) => x.id);
-      assert.equal(new Set(ids).size, ids.length, `${o.title} › ${c.title}: duplicate section id`);
-      for (const x of c.sections) assert.ok(!x.origin || ['curated', 'recommended'].includes(x.origin));
-    }
-  }
-  // Current affairs cannot be AI-generated.
-  const r = await call('POST', '/notes/sections/generate', { examId: 'ibps_po', unitId: 'banking_awareness.current_affairs', chapterId: 'current_affairs', sectionId: 'national' }, token);
-  assert.equal(r.status, 409);
-  assert.equal(r.body.code, 'VERIFIED_SOURCE_REQUIRED');
-  // A multi-topic outline shows only the chapters of the opened topic.
-  const rbi = await call('GET', '/notes/outlines/ibps_po/banking_awareness.rbi_monetary_policy', undefined, token);
-  assert.deepEqual(rbi.body.chapters.map((c) => c.id), ['rbi', 'monetary_policy', 'regulators']);
-  // Not attached where the exam syllabus lacks the subject.
-  assert.equal((await call('GET', '/notes/outlines/ibps_so_it/banking_awareness.rbi_monetary_policy', undefined, token)).status, 404);
 });
 
 // ── Phase A: universal syllabus tree ────────────────────────────────────────
@@ -1593,40 +1051,6 @@ test('drafts: hidden from students everywhere; admins see them only in preview',
   assert.equal(ancient.outlineStatus, 'draft');
   assert.ok(ancient.children.length > 0);
   assert.ok(ancient.children.every((c) => c.status === 'draft'));
-});
-
-test('tree API: content readiness and student progress are separate; next section', async () => {
-  const unit = 'general_awareness.history.ancient';
-  const base = '/syllabus/tree/ssc_cgl?subjectId=general_awareness&mode=complete&preview=1';
-  const t = await call('GET', base, undefined, token);
-  assert.equal(t.status, 200);
-  const find = (root, id) => {
-    let hit = null;
-    const go = (n) => {
-      if (n.id === id) hit = n;
-      (n.children ?? []).forEach(go);
-    };
-    go(root);
-    return hit;
-  };
-  // Earlier outline tests generated (cache) and completed vedic.aryans for this student.
-  const aryans = find(t.body, `${unit}#vedic.aryans`);
-  assert.equal(aryans.content, 'ready');
-  assert.equal(aryans.progress, 'completed');
-  const later = find(t.body, `${unit}#vedic.early_vedic`);
-  assert.equal(later.progress, 'not_started');
-  const unitNode = find(t.body, unit);
-  assert.ok(unitNode.stats.sections > unitNode.stats.completed);
-  assert.ok(unitNode.stats.ready >= 1);
-  assert.ok(t.body.next);
-
-  // Another student: same shared content readiness, own (empty) progress.
-  const other = await call('POST', '/auth/login', { identifier: 'other.notes@example.com', password: student.password });
-  const t2 = await call('GET', base, undefined, other.body.token);
-  assert.equal(find(t2.body, `${unit}#vedic.aryans`).content, 'ready');
-  assert.equal(find(t2.body, `${unit}#vedic.aryans`).progress, 'not_started');
-  assert.equal((await call('GET', '/syllabus/tree/nope', undefined, token)).status, 404);
-  assert.equal((await call('GET', '/syllabus/tree/ssc_cgl?subjectId=nope', undefined, token)).status, 404);
 });
 
 test('backward compatibility: outline response keeps the flat chapters[].sections[] shape', async () => {
@@ -2067,55 +1491,6 @@ test('jobs: one lease per section across servers; expired leases are taken over'
   assert.equal(await jobs.acquire(key, 'server-c'), true);
 });
 
-test('API: incomplete after repairs → 422, nothing cached or counted, status + retry; review-only status', async () => {
-  const { ContentIncompleteError } = await import('../src/services/sectionGenerator.js');
-  const unit = 'general_awareness.history.ancient';
-  const req = { examId: 'ssc_cgl', unitId: unit, chapterId: 'gupta', sectionId: 'culture', language: 'en', mode: 'detailed' };
-  const statusUrl = `/notes/sections/status?examId=ssc_cgl&unitId=${unit}&chapterId=gupta&sectionId=culture&mode=detailed&preview=1`;
-  const quotaBefore = await db.aiGenerationLog.countDocuments({});
-  const cacheBefore = await db.sectionCache.countDocuments({});
-  fakeSections.failNext = new ContentIncompleteError(
-    { concepts: { missing: ['ajanta'] }, facts: { missing: [] }, blocks: { missing: ['table'] }, mcqs: { ok: true, count: 0, min: 0 }, duplicates: 0 },
-    2,
-  );
-  const r = await call('POST', '/notes/sections/generate?preview=1', req, token);
-  assert.equal(r.status, 422);
-  assert.equal(r.body.code, 'CONTENT_INCOMPLETE');
-  assert.deepEqual(r.body.details.missingConcepts, ['ajanta']);
-  assert.equal(r.body.details.repairAttempts, 2);
-  assert.equal(await db.sectionCache.countDocuments({}), cacheBefore, 'invalid content never cached');
-  assert.equal(await db.aiGenerationLog.countDocuments({}), quotaBefore, 'not counted');
-
-  const st = await call('GET', statusUrl, undefined, token);
-  assert.equal(st.body.status, 'incomplete');
-  assert.deepEqual(st.body.missing.concepts, ['ajanta']);
-  assert.equal(st.body.canRetry, true);
-  const o = await call('GET', `/notes/outlines/ssc_cgl/${unit}?mode=detailed&preview=1`, undefined, token);
-  assert.equal(o.body.chapters.find((c) => c.id === 'gupta').sections.find((s) => s.id === 'culture').contentStatus, 'incomplete');
-
-  // Retry succeeds. Made from a DRAFT outline → ready_for_review (admin only).
-  const ok = await call('POST', '/notes/sections/generate?preview=1', req, token);
-  assert.equal(ok.status, 201);
-  assert.equal(ok.body.contentStatus, 'ready_for_review');
-  assert.equal(ok.body.review, 'auto');
-  assert.equal(ok.body.verification, 'unverified');
-  assert.equal((await call('GET', statusUrl, undefined, token)).body.status, 'ready');
-  assert.equal(await db.aiGenerationLog.countDocuments({}), quotaBefore + 1, 'one job counts once');
-});
-
-test('API: another server generating the same section → 202 generating (no second AI call)', async () => {
-  const unit = 'general_awareness.history.ancient';
-  const key = SectionCache.key({ unitId: unit, chapterId: 'gupta', sectionId: 'science', language: 'en', mode: 'detailed', syllabusVersion: 1, outlineVersion: 2, manifestVersion: 0, promptVersion: 4, schemaVersion: 2 });
-  const jobs = new SectionJobs(db);
-  assert.equal(await jobs.acquire(key, 'other-server'), true);
-  const calls = fakeSections.calls;
-  const r = await call('POST', '/notes/sections/generate?preview=1', { examId: 'ssc_cgl', unitId: unit, chapterId: 'gupta', sectionId: 'science', mode: 'detailed' }, token);
-  assert.equal(r.status, 202);
-  assert.equal(r.body.status, 'generating');
-  assert.equal(fakeSections.calls, calls);
-  await jobs.finish(key, 'other-server', { state: 'failed', error: 'test' });
-});
-
 // ── Phase E: modes by depth and coverage, not word count ───────────────────
 
 test('modes: with a manifest, a short but complete section passes; without one, the word floor applies', async () => {
@@ -2208,36 +1583,6 @@ test('modes API: default Complete; blocks differ by mode and subject', async () 
 
 // ── Phase G: progress roll-ups and revision recommendations ────────────────
 
-test('progress: opened-but-unfinished sections are in progress; roll-ups at every level', async () => {
-  const unit = 'general_awareness.history.ancient';
-  // Open (generate) a section without completing it.
-  const open = await call(
-    'POST',
-    '/notes/sections/generate?preview=1',
-    { examId: 'ssc_cgl', unitId: unit, chapterId: 'sangam', sectionId: 'kingdoms', mode: 'complete' },
-    token,
-  );
-  assert.equal(open.status, 201);
-  const t = await call('GET', '/syllabus/tree/ssc_cgl?subjectId=general_awareness&preview=1', undefined, token);
-  const kingdoms = findNode(t.body, `${unit}#sangam.kingdoms`);
-  assert.equal(kingdoms.progress, 'in_progress', 'opened, not marked complete');
-  assert.equal(kingdoms.stats.inProgress, 1);
-  const unitNode = findNode(t.body, unit);
-  assert.equal(unitNode.progress, 'in_progress');
-  assert.ok(unitNode.stats.completed >= 1 && unitNode.stats.inProgress >= 1);
-  // Subject roll-up counts path items (topics/units) too.
-  const subject = t.body.children[0];
-  assert.ok(subject.stats.items > 0);
-  assert.equal(subject.stats.items, findNode(t.body, 'general_awareness.history').stats.items + subject.children.filter((x) => x.id !== 'general_awareness.history').reduce((n, x) => n + x.stats.items, 0));
-
-  const r = await call('GET', '/learning/recommendations/ssc_cgl?subjectId=general_awareness&preview=1', undefined, token);
-  assert.equal(r.status, 200);
-  assert.ok(r.body.continue.some((c) => c.sectionId === 'kingdoms'));
-  const history = r.body.subjects[0].topics.find((x) => x.id === 'general_awareness.history');
-  assert.ok(history.chapters.length > 0, 'chapter-level progress');
-  assert.ok(history.chapters.some((c) => c.sectionsInProgress === 1));
-});
-
 test('recommendations: revise topics come from real practice results, not from AI generation', async () => {
   const reg = await call('POST', '/auth/register', { ...student, mobile: '9123456722', email: 'reviser@example.com' });
   const t = reg.body.token;
@@ -2315,63 +1660,3 @@ test('history outlines: drafts, nested, every section has a checklist, cross-ref
 });
 
 // ── Railway Mathematics concept scope (practice + notes use the same ids) ─────
-test("railway maths: practice and study notes use exact syllabus node ids", async () => {
-  const t = await reg("8000000901");
-  const nodeIds = ["rm.number_system.divisibility", "rm.number_system.divisibility.rules.by_3"];
-  const r = await strict("POST", "/questions/generate", { examId: "rrb_ntpc", subjectId: "quant", selectedNodeIds: nodeIds, source: "ai", count: 5, language: "en" }, t);
-  assert.equal(r.status, 201);
-  const stored = await db.sessions.findOne({ _id: r.body.sessionId });
-  assert.ok(stored.questions.every((q) => q.nodeId?.startsWith("rm.number_system.divisibility.")));
-  assert.ok(r.body.questions.every((q) => q.correctIndex === undefined && q.nodeId));
-  // Bank questions keep the concept tag for later scoped bank sets.
-  assert.ok((await db.questionBank.countDocuments({ nodeId: { $regex: "^rm\.number_system\.divisibility" } })) >= 5);
-  // Out-of-exam / unknown ids are refused before any quota is used.
-  const bad = await strict("POST", "/questions/generate", { examId: "rrb_ntpc", selectedNodeIds: ["rm.calendar_clock"], source: "ai", count: 5 }, t);
-  assert.equal(bad.status, 400);
-  assert.equal(bad.body.code, "INVALID_NODES");
-  // Submit/scoring unchanged.
-  const answers = Object.fromEntries(r.body.questions.map((q) => [q.id, 0]));
-  assert.equal((await strict("POST", `/practice/${r.body.sessionId}/submit`, { answers, timeTakenSeconds: 30 }, t)).status, 200);
-  // Notes for one concept.
-  const n = await call("POST", "/notes/generate", { examId: "rrb_je", nodeId: "rm.number_system.divisibility.rules.by_11", sections: ["explanation"] }, token);
-  assert.equal(n.status, 201);
-  assert.equal(n.body.topicId, "rm.number_system.divisibility.rules.by_11");
-  assert.equal((await call("POST", "/notes/generate", { examId: "rrb_ntpc", nodeId: "rm.calendar_clock.clock", sections: ["explanation"] }, token)).status, 400);
-});
-
-test("syllabus trees: reasoning concept practice is exam-scoped with automatic difficulty", async () => {
-  const t = await reg("8000000902");
-  // Group D → one micro-concept → only that concept, Group D's level (easy).
-  const r = await strict("POST", "/questions/generate", { examId: "rrb_group_d", subjectId: "reasoning", selectedNodeIds: ["rr.number_series.task.missing_term"], source: "ai", count: 5, difficulty: "hard" }, t);
-  assert.equal(r.status, 201);
-  const stored = await db.sessions.findOne({ _id: r.body.sessionId });
-  assert.equal(stored.difficulty, "easy");
-  assert.ok(stored.questions.every((q) => q.nodeId === "rr.number_series.task.missing_term" && q.subjectId === "reasoning"));
-  assert.deepEqual(stored.questions[0].syllabusPath, ["rr.number_series", "rr.number_series.task", "rr.number_series.task.missing_term"]);
-  // NTPC-only chapter refused for Group D; figure node refused everywhere.
-  for (const id of ["rr.maps_graphs", "rr.analogy.figure"]) {
-    const bad = await strict("POST", "/questions/generate", { examId: "rrb_group_d", subjectId: "reasoning", selectedNodeIds: [id], source: "ai", count: 5 }, t);
-    assert.equal(bad.status, 400, id);
-  }
-  // Notes for a General Awareness node (JE).
-  const n = await call("POST", "/notes/generate", { examId: "rrb_je", nodeId: "ga.history.ancient.mauryan.ashoka", sections: ["explanation"] }, token);
-  assert.equal(n.status, 201);
-  assert.equal(n.body.topicId, "ga.history.ancient.mauryan.ashoka");
-  // Legacy topic-level practice still works.
-  assert.equal((await call("POST", "/questions/generate", { examId: "rrb_group_d", topicIds: ["reasoning.analogy"], source: "ai", count: 5 }, token)).status, 201);
-});
-
-test("SSC: concept practice is scoped to the exam's official syllabus; notes use the same ids", async () => {
-  const t = await reg("8000000903");
-  // MTS-only item → MTS practice works, CGL refuses it.
-  const ok = await strict("POST", "/questions/generate", { examId: "ssc_mts", subjectId: "quant", selectedNodeIds: ["sq.geometry.lines_angles"], source: "ai", count: 5 }, t);
-  assert.equal(ok.status, 201);
-  const stored = await db.sessions.findOne({ _id: ok.body.sessionId });
-  assert.equal(stored.difficulty, "easy");
-  assert.ok(stored.questions.every((q) => q.nodeId === "sq.geometry.lines_angles" && q.subjectId === "quant"));
-  const bad = await strict("POST", "/questions/generate", { examId: "ssc_cgl", subjectId: "quant", selectedNodeIds: ["sq.geometry.lines_angles"], source: "ai", count: 5 }, t);
-  assert.equal(bad.status, 400);
-  // JE discipline notes; a node from another discipline is refused.
-  assert.equal((await call("POST", "/notes/generate", { examId: "ssc_je", nodeId: "jc.surveying.levelling.contouring", sections: ["explanation"] }, token)).status, 201);
-  assert.equal((await call("POST", "/notes/generate", { examId: "ssc_steno", nodeId: "jc.surveying.levelling.contouring", sections: ["explanation"] }, token)).status, 400);
-});

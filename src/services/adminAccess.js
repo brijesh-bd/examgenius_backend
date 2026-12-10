@@ -40,7 +40,7 @@ export function accessFields(user, adminIds) {
   return { role: a.role, permissions: a.permissions, isAdmin: a.role !== 'user', isSuperAdmin: a.role === 'super_admin' };
 }
 
-async function audit(col, entry) {
+export async function audit(col, entry) {
   await col.insertOne({ _id: crypto.randomUUID(), at: new Date(), ...entry });
 }
 
@@ -73,6 +73,10 @@ const userRow = (u, adminIds) => ({
   ...accessFields({ ...u, status: 'active' }, adminIds),
 });
 
+const IST_MS = 5.5 * 3600_000;
+/** Reported shared-bank questions waiting for an admin (status 'reported'). */
+const openReportCount = (db) => db.questionBank.countDocuments({ status: 'reported' });
+
 const allExams = () => examCatalog.flatMap((c) => c.exams ?? []);
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -102,53 +106,44 @@ export function registerAdminRoutes(api, { requireAuth, httpError, db, adminIds 
   const { need, superOnly } = adminGuards({ httpError, adminIds });
   const activeSupers = () => db.users.countDocuments({ role: 'super_admin', status: { $ne: 'suspended' } });
 
-  // Live counts only — nothing hardcoded.
+  // Business numbers only (live counts, nothing hardcoded).
   api.get('/admin/overview', requireAuth, need(), async (_req, res) => {
-    const since30 = new Date(Date.now() - 30 * 86_400_000);
-    const since24 = new Date(Date.now() - 86_400_000);
-    const patterns = allExams().flatMap((e) => mockPatterns(e));
-    const [users, active, admins, suspended, bank, mockAttempts, mockCompleted, aiCalls24h] = await Promise.all([
+    const now = new Date();
+    const startOfIstDay = new Date(Math.floor((now.getTime() + IST_MS) / 86_400_000) * 86_400_000 - IST_MS);
+    const since = { today: startOfIstDay, last7: new Date(now.getTime() - 7 * 86_400_000), last30: new Date(now.getTime() - 30 * 86_400_000) };
+    const windows = Object.entries(since);
+    // Active = signed in, or started a practice set / test, in the window.
+    const activeIn = async (from) => {
+      const [fromSessions, fromLogins] = await Promise.all([
+        db.sessions.distinct('userId', { createdAt: { $gte: from } }),
+        db.users.distinct('_id', { lastLoginAt: { $gte: from } }),
+      ]);
+      return new Set([...fromSessions, ...fromLogins].map(String)).size;
+    };
+    const pro = { 'plan.tier': 'pro', 'plan.expiresAt': { $gt: now } };
+    const [signups, active, total, suspended, activeSubs, trial, openReports] = await Promise.all([
+      Promise.all(windows.map(([, from]) => db.users.countDocuments({ createdAt: { $gte: from } }))),
+      Promise.all(windows.map(([, from]) => activeIn(from))),
       db.users.countDocuments({}),
-      db.users.countDocuments({ lastLoginAt: { $gte: since30 } }),
-      db.users.countDocuments({ role: { $in: ['admin', 'super_admin'] } }),
       db.users.countDocuments({ status: 'suspended' }),
-      db.questionBank.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]).toArray(),
-      db.sessions.countDocuments({ 'mock.kind': 'full' }),
-      db.sessions.aggregate([
-        { $match: { 'mock.kind': 'full' } },
-        { $lookup: { from: db.results.collectionName, localField: '_id', foreignField: 'sessionId', as: 'r', pipeline: [{ $project: { _id: 1 } }] } },
-        { $match: { 'r.0': { $exists: true } } },
-        { $count: 'n' },
-      ]).toArray().then((r) => r[0]?.n ?? 0),
-      db.aiGenerationLog.countDocuments({ at: { $gte: since24 } }),
+      db.users.countDocuments(pro),
+      db.users.countDocuments({ ...pro, 'plan.source': 'trial' }),
+      openReportCount(db),
     ]);
-    const [paperRows, failedJobs] = await Promise.all([
-      db.mockPapers ? db.mockPapers.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]).toArray() : [],
-      db.mockPaperJobs ? db.mockPaperJobs.countDocuments({ status: 'failed' }) : 0,
-    ]);
-    const paperBy = Object.fromEntries(paperRows.map((r) => [r._id, r.n]));
-    const byStatus = Object.fromEntries(bank.map((r) => [r._id ?? 'unknown', r.n]));
+    const byWindow = (vals) => Object.fromEntries(windows.map(([k], i) => [k, vals[i]]));
     res.json({
-      users: { total: users, activeLast30Days: active, admins: admins + adminIds.size, suspended },
-      exams: { total: allExams().length, categories: examCatalog.length },
-      patterns: {
-        total: patterns.length,
-        verified: patterns.filter((p) => p.verified).length,
-        available: patterns.filter((p) => p.available).length,
-      },
-      questionBank: { approved: byStatus.approved ?? 0, pending: byStatus.pending ?? 0, rejected: byStatus.rejected ?? 0 },
-      mocks: { fullLengthAttempts: mockAttempts, fullLengthCompleted: mockCompleted },
-      papers: {
-        published: paperBy.published ?? 0,
-        pendingReview: paperBy.pending_review ?? 0,
-        approved: paperBy.approved ?? 0,
-        failed: paperBy.failed ?? 0,
-        failedJobs,
-      },
-      // ai_generation_log keeps 24 h (TTL); token cost is not recorded yet.
-      ai: { callsLast24h: aiCalls24h, estimatedCost: null },
-      generatedAt: new Date(),
+      signups: byWindow(signups),
+      activeUsers: byWindow(active),
+      users: { total, suspended },
+      subscriptions: { active: activeSubs, trial, pro: activeSubs - trial },
+      openReports,
+      generatedAt: now,
     });
+  });
+
+  // Red badge in the admin menu: questions reported by students and not yet reviewed.
+  api.get('/admin/questions/open-count', requireAuth, need(), async (_req, res) => {
+    res.json({ count: await openReportCount(db) });
   });
 
   // Every exam × stage with its verification status (read-only; edits go through examPatterns.research.json).

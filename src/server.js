@@ -29,6 +29,7 @@ import { createOutlineGenerator } from './services/outlineGenerator.js';
 import { TopicSummaryStore, createSummaryGenerator } from './services/topicSummary.js';
 import { NotesCache } from './services/notesCache.js';
 import { PaperBank, createPaperTopUp } from './services/paperBank.js';
+import { ContentGenerator, UsageMeter, contentConfig, createContentAi } from './services/contentGenerator.js';
 import { examsForTopic } from './services/bankPools.js';
 import { BANK_SCHEMES, SSC_SCHEMES } from './data/syllabusTrees/index.js';
 
@@ -78,6 +79,16 @@ const paperBank = new PaperBank(db, {
   }),
 });
 
+// Admin content generator: notes / revision / questions per syllabus leaf, as
+// background jobs (stored in MongoDB, resumed after a restart). Every AI call is metered.
+const contentUsage = new UsageMeter(db.aiUsageDaily, contentConfig(config.content));
+const content = new ContentGenerator({
+  db,
+  bank,
+  ai: createContentAi(config.ai, config.bank, { usage: contentUsage }),
+  config: config.content,
+});
+
 const app = createApp({
   config,
   users: new UserStore(db.users),
@@ -108,6 +119,7 @@ const app = createApp({
   mockAnalyzer: createMockAnalyzer(config.ai),
   adminDb: db,
   paperBank,
+  content,
   topicNames,
   translationStatus: () => translationStatus(db, translationWorker),
   revisionGenerator: createRevisionGenerator(config.ai),
@@ -163,4 +175,11 @@ if (config.papers.worker) {
   setInterval(() => tick(false), config.papers.jobPollSeconds * 1000).unref();
   setInterval(() => tick(true), config.papers.replenishMinutes * 60_000).unref();
   setTimeout(() => tick(true), 10_000).unref();
+}
+
+// Content generator worker: runs queued jobs, resumes quota-paused jobs on the next IST day.
+if (config.content.worker) {
+  const contentTick = () => content.runJobs().catch((err) => console.error(`[content] worker error: ${err?.message ?? err}`));
+  setInterval(contentTick, config.content.jobPollSeconds * 1000).unref();
+  setTimeout(contentTick, 15_000).unref();
 }

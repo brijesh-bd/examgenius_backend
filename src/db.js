@@ -80,9 +80,22 @@ export async function connectDb({ uri, db: dbName }) {
     mockPapers: db.collection('mock_papers'),
     mockPaperJobs: db.collection('mock_paper_jobs'),
     mockPaperConfig: db.collection('mock_paper_config'),
+    // Admin content generator (services/contentGenerator.js): notes / revision per syllabus leaf,
+    // generation jobs, daily AI usage (kept, no TTL) and students' saved library items.
+    topicContent: db.collection('topic_content'),
+    contentJobs: db.collection('content_jobs'),
+    aiUsageDaily: db.collection('ai_usage_daily'),
+    librarySaved: db.collection('library_saved'),
   };
 
   await Promise.all([
+    collections.topicContent.createIndex({ type: 1, status: 1, examIds: 1, updatedAt: -1 }),
+    collections.topicContent.createIndex({ nodeId: 1 }),
+    collections.contentJobs.createIndex({ status: 1, createdAt: 1 }),
+    collections.contentJobs.createIndex({ createdAt: -1 }),
+    collections.librarySaved.createIndex({ userId: 1, kind: 1, refId: 1 }, { unique: true }),
+    collections.librarySaved.createIndex({ userId: 1, savedAt: -1 }),
+    collections.questionBank.createIndex({ origin: 1, status: 1, createdAt: -1 }, { partialFilterExpression: { origin: { $type: 'string' } } }),
     collections.users.createIndex({ mobile: 1 }, { unique: true }),
     collections.users.createIndex(
       { email: 1 },

@@ -499,9 +499,7 @@ test('statistics and overview count papers and attempts', async () => {
   assert.equal(top.attempts, 2);
   assert.equal(top.completed, 2);
   assert.equal(typeof top.averagePercent, 'number');
-  const ov = await call('GET', '/admin/overview', undefined, adminToken);
-  assert.ok(ov.body.papers.published >= 1);
-  assert.ok(ov.body.papers.failedJobs >= 1);
+  // Paper counts left the overview (business numbers only); they stay in /admin/papers/stats.
   const list = await call('GET', '/admin/papers?status=published', undefined, adminToken);
   assert.ok(list.body.items.every((x) => x.status === 'published' && x.questions === undefined));
 });

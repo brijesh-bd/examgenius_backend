@@ -282,47 +282,6 @@ const req = (key, extra = {}) => ({ examId: 'rrb_group_d', nodeId: NODE, languag
 const names = (r) => r.events.map((e) => (e.name === 'status' ? `status:${e.data.stage}` : e.name));
 const done = (r) => r.events.find((e) => e.name === 'done')?.data;
 
-test('first request streams: checking → generating → partials → saving → done; saved + cached + counted once', async () => {
-  const quota = await db.aiGenerationLog.countDocuments({});
-  const r = await stream('a', req('stream-key-a-0001'));
-  assert.deepEqual(names(r).filter((n, i, a) => n !== 'partial' || a[i - 1] !== 'partial'), ['status:checking', 'status:generating', 'partial', 'status:saving', 'done']);
-  assert.ok(r.events.filter((e) => e.name === 'partial').length >= 3);
-  const partials = r.events.filter((e) => e.name === 'partial').map((e) => e.data.content.explanation.length);
-  assert.ok(partials.at(-1) > partials[0], 'content grows');
-  const d = done(r);
-  assert.equal(d.source, 'ai');
-  assert.equal(d.note.content.explanation.length, 6);
-  assert.deepEqual(d.note.content.nextTopics.map((t) => typeof t.id), d.note.content.nextTopics.map(() => 'string'), 'next topics from the syllabus');
-  assert.ok(d.timing.totalMs >= 0 && d.timing.dbMs >= 0 && d.timing.aiMs === 20);
-  const saved = await db.studyNotes.findOne({ _id: d.note.id });
-  assert.equal(saved.coverage, 'complete');
-  assert.ok(saved.cacheKey);
-  assert.ok(await db.notesCache.findOne({ _id: saved.cacheKey }));
-  assert.equal(await db.aiGenerationLog.countDocuments({}), quota + 1);
-  assert.equal(fake.calls, 1);
-});
-
-test('another student, same topic: served from the shared cache at once (no AI call, not counted)', async () => {
-  const quota = await db.aiGenerationLog.countDocuments({});
-  const r = await stream('b', req('stream-key-b-0001'));
-  assert.deepEqual(names(r), ['status:checking', 'done']);
-  assert.equal(done(r).source, 'cache');
-  assert.equal(fake.calls, 1);
-  assert.equal(await db.aiGenerationLog.countDocuments({}), quota);
-  assert.equal(await db.studyNotes.countDocuments({ cacheKey: { $exists: true } }), 2, 'own Library copy');
-  // Same student again (new request) → their saved note, no new copy.
-  const again = await stream('b', req('stream-key-b-0002'));
-  assert.equal(done(again).source, 'saved');
-  assert.equal(done(again).note.id, done(r).note.id);
-});
-
-test('regenerate skips saved/cached copies and replaces the shared copy', async () => {
-  const r = await stream('b', req('stream-key-b-regen', { regenerate: true }));
-  assert.equal(done(r).source, 'ai');
-  assert.equal(fake.calls, 2);
-  assert.notEqual(done(r).note.id, (await db.studyNotes.findOne({ requestKey: 'stream-key-b-0001' }))._id);
-});
-
 test('two students start the same new topic together: ONE AI call, the second joins the stream', async () => {
   let release;
   fake.gate = new Promise((r) => (release = r));
@@ -342,84 +301,7 @@ test('two students start the same new topic together: ONE AI call, the second jo
   assert.notEqual(done(r1).note.id, done(r2).note.id, 'each student gets their own note');
 });
 
-test('app disconnects mid-stream: generation finishes and saves; reconnect with the same key returns it', async () => {
-  let release;
-  fake.gate = new Promise((r) => (release = r));
-  const before = fake.calls;
-  const payload = req('drop-a-0001', { nodeId: 'gs.physics.motion.projectile.projectile_basics' });
-  const first = await stream('a', payload, { stopAfter: (ev) => ev.some((e) => e.name === 'partial') });
-  assert.ok(first.aborted);
-  release();
-  fake.gate = null;
-  // Give the server a moment to finish and save.
-  for (let i = 0; i < 50 && !(await db.studyNotes.findOne({ requestKey: 'drop-a-0001' })); i++) await new Promise((r) => setTimeout(r, 20));
-  const resumed = await stream('a', payload);
-  assert.deepEqual(names(resumed), ['status:checking', 'done']);
-  assert.equal(done(resumed).source, 'saved');
-  assert.equal(fake.calls, before + 1, 'no second generation');
-});
-
-test('AI failure → error event with a specific code; nothing saved; invalid ids → 400 before streaming', async () => {
-  const notesBefore = await db.studyNotes.countDocuments({});
-  fake.failNext = classifyHttp(503, { error: { status: 'UNAVAILABLE', message: 'high demand' } }, { log: {} });
-  const r = await stream('c', req('fail-c-0001', { nodeId: 'gs.physics.light.eye.eye_defects' }));
-  const err = r.events.find((e) => e.name === 'error');
-  assert.equal(err.data.code, 'AI_OVERLOADED');
-  fake.failNext = Object.assign(new GenerationError('The AI stream was interrupted. Nothing was saved.'), { interrupted: true });
-  const r2 = await stream('c', req('fail-c-0002', { nodeId: 'gs.physics.light.eye.eye_defects' }));
-  assert.equal(r2.events.find((e) => e.name === 'error').data.code, 'AI_INTERRUPTED');
-  assert.equal(await db.studyNotes.countDocuments({}), notesBefore);
-  const bad = await stream('c', req('fail-c-0003', { nodeId: 'gs.nope' }));
-  assert.equal(bad.status, 400);
-  assert.equal(bad.json.code, 'INVALID_NODES');
-});
-
-test('progress: nodes with SAVED notes per exam × subject; failures not counted; same key never duplicates', async () => {
-  const get = async (user, path) => {
-    const res = await fetch(`${base}${path}`, { headers: { authorization: `Bearer ${tokens[user]}` } });
-    return { status: res.status, json: await res.json() };
-  };
-  const a = await get('a', '/notes/progress/rrb_group_d/general_science');
-  assert.equal(a.status, 200);
-  const mine = a.json.nodes.find((n) => n.nodeId === NODE);
-  assert.ok(mine && mine.latestNoteId && mine.notes >= 1, 'saved note is reported');
-  // A retry with the same request key returns the saved note: no second note.
-  const before = mine.notes;
-  await stream('a', req('progress-a-0001', { nodeId: 'gs.physics.sound.waves.echo' }));
-  await stream('a', req('progress-a-0001', { nodeId: 'gs.physics.sound.waves.echo' }));
-  const after = await get('a', '/notes/progress/rrb_group_d/general_science');
-  assert.equal(after.json.nodes.find((n) => n.nodeId === NODE).notes, before);
-  assert.equal(after.json.nodes.find((n) => n.nodeId === 'gs.physics.sound.waves.echo').notes, 1);
-  // Student c only had failed generations (gs.physics.light.eye.eye_defects): nothing counted.
-  const c = await get('c', '/notes/progress/rrb_group_d/general_science');
-  assert.ok(!c.json.nodes.some((n) => n.nodeId === 'gs.physics.light.eye.eye_defects'));
-  // Another exam / subject is separate; unknown subject → 404; login required.
-  assert.deepEqual((await get('a', '/notes/progress/rrb_group_d/reasoning')).json.nodes, []);
-  assert.equal((await get('a', '/notes/progress/rrb_group_d/nope')).status, 404);
-  assert.equal((await fetch(`${base}/notes/progress/rrb_group_d/general_science`)).status, 401);
-});
-
 // ── M3: personalised notes, heading levels, repetition ──────────────────────
-test('personalised notes: own AI copy and own quota; shared Standard Notes untouched', async () => {
-  const sharedBefore = await db.notesCache.find({}).toArray();
-  const calls = fake.calls;
-  const quota = await db.aiGenerationLog.countDocuments({});
-  // Student b already has the standard note; a "short" variant is a separate request.
-  const r = await stream('b', req('variant-short-b-0001', { variant: 'short' }));
-  assert.equal(done(r).source, 'ai');
-  assert.equal(done(r).note.variant, 'short');
-  assert.equal(fake.calls, calls + 1);
-  assert.equal(fake.requests.at(-1).variant, 'short');
-  assert.equal(await db.aiGenerationLog.countDocuments({}), quota + 1, 'counts like any AI generation');
-  assert.deepEqual(await db.notesCache.find({}).toArray(), sharedBefore, 'shared cache neither read nor overwritten');
-  // Same student, same variant → their saved copy. Another student never gets it.
-  assert.equal(done(await stream('b', req('variant-short-b-0002', { variant: 'short' }))).source, 'saved');
-  const other = await stream('c', req('variant-short-c-0001', { variant: 'short' }));
-  assert.equal(done(other).source, 'ai');
-  // Standard request still served from the shared copy.
-  assert.equal(done(await stream('c', req('variant-std-c-0001'))).source, 'cache');
-});
-
 test('prompt v5: variant style only in the user part; heading hierarchy, examples and no-repetition rules', () => {
   const user = completeUserPrompt({ exam: { name: 'SSC CGL' }, subject: { name: 'Hindi' }, topic: { name: 'संधि' }, language: 'hi', variant: 'exam_focused' });
   assert.ok(user.startsWith('STYLE: EXAM-FOCUSED NOTES'));
@@ -461,15 +343,6 @@ test('shared key: same family + same scope shares; other family, scope or langua
   assert.match(NotesCache.familyExam({ id: 'rrb_alp', name: 'RRB ALP' }).name, /^Railway examinations \(/);
 });
 
-test('another Railway exam, same leaf and content: served from the shared copy (no AI call); AI saw the family', async () => {
-  assert.match(fake.requests[0].exam.name, /^Railway examinations/, 'family-shared notes are not worded for one exam');
-  const calls = fake.calls;
-  const r = await stream('c', { ...req('family-alp-0001'), examId: 'rrb_alp' });
-  assert.equal(done(r).source, 'cache');
-  assert.equal(done(r).note.exam?.id ?? done(r).note.examId, 'rrb_alp', 'private Library copy belongs to the student’s exam');
-  assert.equal(fake.calls, calls);
-});
-
 // ── MongoDB failures around a successful generation ─────────────────────────
 /** Makes store[method] fail once, then behave normally again. */
 const failOnce = (store, method) => {
@@ -479,43 +352,3 @@ const failOnce = (store, method) => {
     throw new Error('MongoServerSelectionError: connection refused');
   };
 };
-
-test('save fails after generation: NOTES_SAVE_FAILED (generated, not saved); retry saves from the shared copy without a new AI call', async () => {
-  const node = 'gs.physics.light.eye.eye_defects';
-  const notesBefore = await db.studyNotes.countDocuments({});
-  const calls = fake.calls;
-  failOnce(stores.notes, 'create');
-  const r = await stream('b', req('dbfail-0001', { nodeId: node, protocol: 2 }));
-  const err = r.events.find((e) => e.name === 'error')?.data;
-  assert.equal(err.code, 'NOTES_SAVE_FAILED');
-  assert.equal(err.generated, true);
-  assert.equal(err.saved, false);
-  assert.equal(err.retryable, true);
-  assert.equal(err.cached, true, 'the generated notes are in the shared cache');
-  assert.ok(!r.events.some((e) => e.name === 'done'), 'never "done" without a confirmed save');
-  assert.equal(await db.studyNotes.countDocuments({}), notesBefore);
-  assert.equal(fake.calls, calls + 1);
-  // Retry (same request key): saved from the shared copy, no second AI call.
-  const again = await stream('b', req('dbfail-0001', { nodeId: node, protocol: 2 }));
-  assert.equal(done(again)?.source, 'cache');
-  assert.equal(fake.calls, calls + 1, 'no new AI call');
-  assert.equal(await db.studyNotes.countDocuments({}), notesBefore + 1);
-});
-
-test('shared cache write fails: the generated notes are still saved for the student (paid output never lost)', async () => {
-  const node = 'gs.physics.motion.projectile.projectile_basics';
-  failOnce(stores.cache, 'put');
-  const r = await stream('c', req('cachefail-0001', { nodeId: node, regenerate: true }));
-  const d = done(r);
-  assert.ok(d, JSON.stringify(r.events.find((e) => e.name === 'error')?.data));
-  assert.equal(d.source, 'ai');
-  assert.ok(d.note.id);
-});
-
-test('quota record fails after the note was saved: still "done" (the note exists)', async () => {
-  const node = 'gs.physics.sound.waves.echo';
-  failOnce(stores.quota, 'record');
-  const r = await stream('a', req('quotafail-0001', { nodeId: node, regenerate: true }));
-  assert.equal(done(r)?.source, 'ai');
-  assert.ok(await db.studyNotes.findOne({ requestKey: 'quotafail-0001' }));
-});

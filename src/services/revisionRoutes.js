@@ -163,73 +163,7 @@ export function registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, s
     }
   }
 
-  api.post('/revision/generate', requireAuth, async (req, res) => {
-    const body = z.object({ examId: z.string().max(60), itemId: z.string().max(160), language: Lang.default('en') }).parse(req.body);
-    const meta = resolve(body.examId, body.itemId);
-    // Project-wide rule: ONE final-level item. A chapter split into learning
-    // units is a parent (its units are the leaves) → no new chapter-level copy.
-    // Existing chapter copies stay readable via GET /revision/content.
-    if (!meta.item.unitName && (learningItems(meta.exam.id, meta.subject.id)?.items ?? []).some((u) => u.topicId === meta.item.topicId && u.unitName)) {
-      throw httpError(400, 'Select one final-level unit of this chapter.', 'NOT_LEAF');
-    }
-    const key = RevisionStore.key({ itemId: meta.item.id, language: body.language, syllabusVersion: SYLLABUS_VERSION });
-
-    // Where the time goes (one `revision_generate` log line per request).
-    const timer = stepTimer();
-    let doc = await timer.step('lookup', () => store.current(key));
-    let source = 'cache';
-    if (!doc) {
-      if (!inflight.has(key)) {
-        const d = describe(meta);
-        // Registered synchronously (no await since the has() check), so a
-        // concurrent request for the same chapter always waits for this one.
-        const work = (async () => {
-          const claimed = await claim(key);
-          if (claimed.doc) return { saved: claimed.doc, created: false };
-          const jobId = `revision:${key}`;
-          try {
-            // Only a NEW AI generation uses the student's notes quota.
-            await notesQuota?.check(req.user._id);
-            const out = await generator.generate({ exam: meta.exam, subject: meta.subject, chapter: d.chapter, scope: d.scope, language: body.language, kind: d.kind });
-            const { doc: saved, created } = await store.publish({
-              key,
-              itemId: meta.item.id,
-              topicId: meta.item.topicId,
-              subjectId: meta.subject.id,
-              chapter: d.chapter,
-              kind: d.kind,
-              language: body.language,
-              syllabusVersion: SYLLABUS_VERSION,
-              examIds: [meta.exam.id],
-              content: out.content,
-              quality: out.quality,
-              model: out.model ?? null,
-            });
-            if (claimed.owner) await jobs.finish(jobId, claimed.owner, { state: 'done' });
-            return { saved, created };
-          } catch (err) {
-            // Release the lease now so a retry (here or on another instance) need not wait for it to expire.
-            if (claimed.owner) await jobs.finish(jobId, claimed.owner, { state: err?.code === 'AI_INCOMPLETE' ? 'validation_failed' : 'failed', error: err?.message }).catch(() => {});
-            throw err;
-          }
-        })();
-        inflight.set(key, work);
-        work.finally(() => inflight.delete(key)).catch(() => {});
-        const { saved, created } = await timer.step('generate', () => work);
-        if (created) await notesQuota?.record(req.user._id, { topicId: meta.item.id, feature: 'revision' });
-        doc = saved;
-        source = created ? 'ai' : 'cache';
-      } else {
-        // Another request is writing this chapter: wait for it (no second AI call).
-        doc = (await timer.step('joined', () => inflight.get(key))).saved;
-      }
-    }
-    // Opening it adds it to My Library → Quick Revision (per student).
-    await remember(req.user._id, meta, body.language);
-    const p = (await store.progressFor(req.user._id, meta.exam.id, body.language)).find((x) => x.itemId === meta.item.id);
-    timer.done(timingLog, 'revision_generate', { outcome: 'ok', examId: meta.exam.id, itemId: meta.item.id, language: body.language, source });
-    res.status(source === 'ai' ? 201 : 200).json({ ...publicCopy(doc, meta), source, outdated: false, bookmarked: Boolean(p?.bookmarked), revised: Boolean(p?.revised) });
-  });
+  // POST /revision/generate removed: student AI generation replaced by admin-published content (contentRoutes.js).
 
   // ── Progress ─────────────────────────────────────────────────────────────
   api.put('/revision/progress', requireAuth, async (req, res) => {

@@ -175,56 +175,6 @@ async function call(method, path, body, token) {
 const register = async (mobile, email) =>
   (await call('POST', '/auth/register', { name: 'Test User', mobile, email, password: 'password123', targetExamId: 'ibps_po' })).body.token;
 
-test('index → pending review → approve → learn part by part → LEARNING_COMPLETED', async () => {
-  const student = await register('9100000001', 's1@example.com');
-  const admin = await register('9100000002', 'a1@example.com');
-  await db.users.updateOne({ mobile: '9100000002' }, { $set: { role: 'admin' } });
-  const unit = 'quant.percentage';
-
-  // No outline yet.
-  assert.equal((await call('GET', `/notes/outlines/ibps_po/${unit}`, undefined, student)).body.code, 'NO_OUTLINE');
-
-  // Phase 1: index built once, saved as a draft; the student cannot open it.
-  const made = await call('POST', `/notes/outlines/ibps_po/${unit}/index`, { stage: 'prelims' }, student);
-  assert.equal(made.status, 201);
-  assert.equal(made.body.status, 'pending_review');
-  assert.equal(made.body.totalParts, 4);
-  assert.equal(made.body.outline, undefined, 'students do not get the unreviewed index');
-  const again = await call('POST', `/notes/outlines/ibps_po/${unit}/index`, {}, student);
-  assert.equal(again.status, 200);
-  assert.equal(fakeIndex.calls, 1, 'never generated twice');
-  assert.equal((await call('GET', `/notes/outlines/ibps_po/${unit}`, undefined, student)).body.code, 'OUTLINE_PENDING_REVIEW');
-  assert.equal(findOutline(unit), null, 'hidden from students');
-
-  // Review queue (admins only) → approve.
-  assert.equal((await call('GET', '/admin/outlines', undefined, student)).status, 403);
-  const queue = await call('GET', '/admin/outlines', undefined, admin);
-  assert.deepEqual(queue.body.items.map((d) => d._id), [unit]);
-  assert.ok(queue.body.items[0].validationWarnings.length > 0);
-  assert.equal((await call('POST', `/admin/outlines/${unit}/review`, { action: 'approve' }, admin)).body.status, 'approved');
-
-  // Phase 2/4: one part at a time, continue points at the next incomplete part.
-  let o = (await call('GET', `/notes/outlines/ibps_po/${unit}`, undefined, student)).body;
-  assert.equal(o.source, 'ai_reviewed');
-  assert.equal(o.total, 4);
-  assert.equal(o.completionStatus, 'NOT_STARTED');
-  assert.deepEqual(o.revisionPlan, ['Revise fraction table', 'Timed practice']);
-  const before = fakeSections.calls;
-  for (let i = 0; i < o.total; i++) {
-    const next = o.continue;
-    assert.ok(next, `part ${i + 1} to continue`);
-    const req = { examId: 'ibps_po', unitId: unit, chapterId: next.chapterId, sectionId: next.sectionId, language: 'en', mode: 'complete' };
-    assert.equal((await call('POST', '/notes/sections/generate', req, student)).status, 201);
-    assert.equal(fakeSections.calls, before + i + 1, 'only the requested part is generated');
-    assert.equal((await call('PUT', '/notes/sections/progress', { ...req, completed: true }, student)).status, 200);
-    o = (await call('GET', `/notes/outlines/ibps_po/${unit}`, undefined, student)).body;
-    if (i < o.total - 1) assert.equal(o.completionStatus, 'IN_PROGRESS');
-  }
-  assert.equal(o.completionStatus, 'LEARNING_COMPLETED');
-  assert.equal(o.coverageComplete, true);
-  assert.equal(o.continue, null, 'no extra parts after completion');
-});
-
 test('rejected index can be rebuilt; bad edits are refused; unknown topic 404', async () => {
   const admin = await register('9100000003', 'a2@example.com');
   await db.users.updateOne({ mobile: '9100000003' }, { $set: { role: 'admin' } });
