@@ -136,10 +136,13 @@ export class SubscriptionService {
     const ai = source === 'ai';
 
     const _id = this.#usageId(user);
+    // $not form so a counter that does not exist yet counts as 0: a day that
+    // started with a mock test has a usage doc holding only `mocks`, and a
+    // plain $lt / $lte never matches a missing field (that blocked practice).
     const condition = {};
-    if (limits.setsPerDay != null) condition.sets = { $lt: limits.setsPerDay };
-    if (limits.questionsPerDay != null) condition.questions = { $lte: limits.questionsPerDay - count };
-    if (ai && limits.aiSetsPerDay != null) condition.aiSets = { $lt: limits.aiSetsPerDay };
+    if (limits.setsPerDay != null) condition.sets = { $not: { $gte: limits.setsPerDay } };
+    if (limits.questionsPerDay != null) condition.questions = { $not: { $gt: limits.questionsPerDay - count } };
+    if (ai && limits.aiSetsPerDay != null) condition.aiSets = { $not: { $gte: limits.aiSetsPerDay } };
     try {
       const updated = await this.usage.findOneAndUpdate(
         { _id, ...condition },
