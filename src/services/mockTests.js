@@ -16,7 +16,7 @@ import { resolvePattern } from './paperBank.js';
 import { inLanguage, languageViolations } from './questionBank.js';
 import { subjectNameIn, topicNameIn } from './localNames.js';
 import { languageModeOf } from '../data/subjectLanguage.js';
-import { chapterTestDefaults } from '../data/syllabusTrees/index.js';
+import { chapterTestDefaults, examTreeSubjects, syllabusFor } from '../data/syllabusTrees/index.js';
 import { logAi, stepTimer } from './aiLog.js';
 
 export const MOCK_KINDS = ['full', 'subject', 'chapter', 'custom'];
@@ -58,7 +58,20 @@ export function levelPlan(difficulty, count, mix = MIXED_DISTRIBUTION) {
   return [['easy', easy], ['medium', count - easy - hard], ['hard', hard]].filter(([, n]) => n > 0);
 }
 
-export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports, config, subscription = null, now = () => new Date(), analyzer = null, papers = null, aiTopUp = null, timingLog = null }) {
+/** The tree chapter whose practice topic is [topicId], as { topic, subject }, or null. */
+function treeChapterTopic(exam, topicId) {
+  for (const subject of getSyllabus(exam.id)?.subjects ?? []) {
+    if (!examTreeSubjects(exam.id).includes(subject.id)) continue;
+    const tree = syllabusFor(exam.id, subject.id);
+    for (const c of tree.chapters(exam.id)) {
+      const topic = tree.practiceTopic(exam.id, c.nodeId);
+      if (topic?.id === topicId) return { topic, subject };
+    }
+  }
+  return null;
+}
+
+export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank, practice, library, reports, config, subscription = null, history = null, now = () => new Date(), analyzer = null, papers = null, aiTopUp = null, timingLog = null }) {
   // Learning-only subjects (Computer Networks, Physics, …) are not mock-test sections.
   const subjectsOf = (exam) => (getSyllabus(exam.id)?.subjects ?? []).filter((s) => !s.learningOnly);
   // Most questions the AI may write for ONE mock start (0 = bank only).
@@ -117,18 +130,21 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
   const usable = (sum, difficulty) => (difficulty === 'mixed' ? sum.total : sum[difficulty]);
 
   /**
-   * Picks [count] distinct questions for [topicIds]: the level plan first,
-   * then any level for a mixed test that is short on one level.
+   * Picks [count] distinct questions for [topicIds]: questions the student has
+   * not seen first (the level plan, then any level for a mixed test), and only
+   * when those run out, seen ones: [repeatOrder] first (wrong answers, then
+   * the ones seen longest ago), then any.
    */
-  async function pickFor({ topicIds, difficulty, language, count, excludeIds, seenIds, examId = null, budget = undefined, mix = MIXED_DISTRIBUTION }) {
+  async function pickFor({ topicIds, difficulty, language, count, excludeIds, seenIds, examId = null, budget = undefined, mix = MIXED_DISTRIBUTION, repeatOrder = null }) {
     const picked = [];
     const exclude = () => [...excludeIds, ...picked.map((q) => q.bankId)];
-    for (const [level, n] of levelPlan(difficulty, count, mix)) {
-      picked.push(...(await bank.pickEligible({ topicIds, difficulty: level, language, count: n, excludeIds: exclude(), seenIds, examId, budget })));
-    }
-    if (difficulty === 'mixed' && picked.length < count) {
-      picked.push(...(await bank.pickEligible({ topicIds, language, count: count - picked.length, excludeIds: exclude(), seenIds, examId, budget })));
-    }
+    const take = async (level, n, extra) => {
+      if (n > 0) picked.push(...(await bank.pickEligible({ topicIds, difficulty: level, language, count: n, excludeIds: exclude(), seenIds, examId, budget, ...extra })));
+    };
+    const anyLevel = difficulty === 'mixed' ? null : difficulty;
+    for (const [level, n] of levelPlan(difficulty, count, mix)) await take(level, n, { unseenOnly: true });
+    await take(anyLevel, count - picked.length, { unseenOnly: true });
+    await take(anyLevel, count - picked.length, { repeatOrder });
     return picked;
   }
 
@@ -239,7 +255,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
         const s = await practice.findSession(userId, prev.sessionId);
         if (s) return res.status(201).json(toPublicSession(s));
       }
-      const work = limited(req.user, () => start(body, exam, userId));
+      const work = limited(req.user, body, exam, () => start(body, exam, userId));
       inflight.set(flightKey, work);
       try {
         return res.status(201).json(toPublicSession(await work));
@@ -247,16 +263,26 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
         inflight.delete(flightKey);
       }
     }
-    res.status(201).json(toPublicSession(await limited(req.user, () => start(body, exam, userId))));
+    res.status(201).json(toPublicSession(await limited(req.user, body, exam, () => start(body, exam, userId))));
   });
 
-  /** Daily mock limit of the student's plan: reserved first, given back if the test fails. */
-  async function limited(user, fn) {
-    const reservation = subscription ? await subscription.reserveMock(user) : null;
+  /**
+   * Plan rules: Free = chapter / custom tests of free chapters only, no
+   * subject tests, and plans.free.fullMocksTotal full-length tests per
+   * account (PRO_REQUIRED; given back if the test fails). Tests of an open
+   * chapter are unlimited.
+   */
+  async function limited(user, body, exam, fn) {
+    if (subscription && body.kind !== 'full') {
+      const ids = body.kind === 'subject' || !body.topicIds.length ? body.subjectIds : body.topicIds;
+      // A whole subject (or no chapter named) is never a free chapter: '*' is locked on Free, open on Pro.
+      subscription.assertOpen(user, exam.id, body.kind === 'subject' || !ids.length ? ['*'] : ids);
+    }
+    const full = subscription && body.kind === 'full' ? await subscription.reserveFullMock(user) : null;
     try {
       return await fn();
     } catch (err) {
-      await subscription?.releaseMock(reservation);
+      await subscription?.releaseFullMock(full);
       throw err;
     }
   }
@@ -279,6 +305,16 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
     const subjects = subjectsOf(exam);
     const subjectById = new Map(subjects.map((s) => [s.id, s]));
     const topicInfo = new Map(subjects.flatMap((s) => s.topics.map((t) => [t.id, { topic: t, subject: s }])));
+    if (body.kind === 'chapter') {
+      // Chapters that exist only in the concept tree (no flat topic), and chapters
+      // of learning-only subjects, have a test of their own too.
+      for (const id of body.topicIds) {
+        const found = topicInfo.has(id) ? null : treeChapterTopic(exam, id);
+        if (!found) continue;
+        topicInfo.set(id, found);
+        subjectById.set(found.subject.id, found.subject);
+      }
+    }
     const seenIds = await timer.step('seen', () => bank.seenBy(userId));
     // One on-demand translation budget for the whole test (15 questions / 20 s).
     const budget = bank.budget ? bank.budget() : undefined;
@@ -439,7 +475,11 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
         : MIXED_DISTRIBUTION;
       const markingOf = (sid) => defaults?.marking ?? subjectMarking(exam, sid) ?? practiceMarking;
       const count = body.count ?? defaults?.count ?? 25;
-      // Too few NEW questions: the AI writes the shortfall first (per subject, in parallel).
+      // Another attempt repeats seen questions, mistakes first.
+      const repeatOrder = history ? await history.repeatOrder(userId, topicIds) : null;
+      // Too few stored questions: the AI writes the shortfall first (per subject, in
+      // parallel). Already seen ones count as stored: attempts are unlimited, and a
+      // repeated test must not ask the AI every time.
       const bySubjectIds = new Map();
       for (const id of topicIds) {
         const sid = topicInfo.get(id).subject.id;
@@ -455,7 +495,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
           })),
           difficulty: body.difficulty,
           language: body.language,
-          seenIds,
+          seenIds: [],
           timer,
         }),
       );
@@ -475,14 +515,14 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
       let remaining = target;
       for (const [i, [sid, ids]] of groups.entries()) {
         const share = i === groups.length - 1 ? remaining : Math.round((target * ids.length) / topicIds.length);
-        const picked = await pickFor({ topicIds: ids, difficulty: body.difficulty, language: body.language, count: share, excludeIds: questions.map((q) => q.bankId), seenIds, examId: exam.id, budget, mix });
+        const picked = await pickFor({ topicIds: ids, difficulty: body.difficulty, language: body.language, count: share, excludeIds: questions.map((q) => q.bankId), seenIds, examId: exam.id, budget, mix, repeatOrder });
         const subject = subjectById.get(sid);
         questions.push(...picked.map((q) => tag(q, subject, markingOf(sid))));
         remaining -= picked.length;
       }
       // A subject came up short: top up from the whole selection.
       if (questions.length < target) {
-        const more = await pickFor({ topicIds, difficulty: body.difficulty, language: body.language, count: target - questions.length, excludeIds: questions.map((q) => q.bankId), seenIds, examId: exam.id, budget });
+        const more = await pickFor({ topicIds, difficulty: body.difficulty, language: body.language, count: target - questions.length, excludeIds: questions.map((q) => q.bankId), seenIds, examId: exam.id, budget, repeatOrder });
         for (const q of more) {
           const subject = topicInfo.get(q.topicId).subject;
           questions.push(tag(q, subject, markingOf(subject.id)));
@@ -521,6 +561,9 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
         return { marks, negative };
       }),
     };
+    // Chapter / subject tests: how many questions the student has met before.
+    const seen = new Set(seenIds);
+    const repeats = body.kind === 'full' ? 0 : questions.filter((q) => seen.has(q.bankId)).length;
     const setId = crypto.randomUUID();
     const difficulty = body.difficulty === 'mixed' ? 'mixed' : body.difficulty;
     const session = await practice.createSession({
@@ -536,6 +579,7 @@ export function registerMockRoutes(api, { requireAuth, httpError, isAdmin, bank,
       questions: questions.map((q) => ({ ...q, id: crypto.randomUUID() })),
       timeLimitSeconds,
       mock,
+      practiceAgain: repeats > 0 ? { repeats, unseen: questions.length - repeats } : null,
       lang: body.language,
       topicIds: usedTopics.map((t) => t.topic.id),
       subjectIds: usedSubjects.map(([id]) => id),

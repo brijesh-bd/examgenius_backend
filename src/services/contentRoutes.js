@@ -4,13 +4,16 @@ import { z } from 'zod';
 import { adminGuards, audit } from './adminAccess.js';
 
 import { CONTENT_LANGS, CONTENT_TYPES, contentUnits, jobSummary, publicJob, studentSubjects } from './contentGenerator.js';
+import { findExam, getSyllabus } from './examService.js';
+import { subjectOfNode } from './freeAccess.js';
+import { syllabusFor } from '../data/syllabusTrees/index.js';
 
 /**
  * Admin content generator API (/admin/content/*, permission 'content') and
  * the student side: published notes / revision, availability, saved library items.
  * `content` = ContentGenerator; `db` = collections map (connectDb).
  */
-export function registerContentRoutes(api, { requireAuth, httpError, adminIds, content, db }) {
+export function registerContentRoutes(api, { requireAuth, httpError, adminIds, content, db, subscription = null }) {
   const { need } = adminGuards({ httpError, adminIds });
   const guard = [requireAuth, need('content')];
 
@@ -126,7 +129,7 @@ export function registerContentRoutes(api, { requireAuth, httpError, adminIds, c
 
   api.get('/admin/content/review', ...guard, async (req, res) => {
     const q = z.object({
-      status: z.enum(['draft', 'published']).default('draft'),
+      status: z.enum(['draft', 'published', 'diagram']).default('draft'),
       kind: z.enum(CONTENT_TYPES).optional(),
       examId: z.string().max(60).optional(),
       page: z.coerce.number().int().min(1).max(10_000).default(1),
@@ -144,16 +147,28 @@ export function registerContentRoutes(api, { requireAuth, httpError, adminIds, c
 
   api.post('/admin/content/publish', ...guard, async (req, res) => {
     const { items } = Items.parse(req.body);
-    const published = await content.setPublished(items, true, req.user._id);
+    const { changed: published, blocked } = await content.setPublished(items, true, req.user._id);
     await audit(db.adminAudit, { actorId: req.user._id, action: 'content_publish', targetId: items.length === 1 ? items[0].id : null, items: items.slice(0, 100), changed: published });
-    res.json({ published });
+    res.json({ published, blocked });
   });
 
   api.post('/admin/content/unpublish', ...guard, async (req, res) => {
     const { items } = Items.parse(req.body);
-    const unpublished = await content.setPublished(items, false, req.user._id);
+    const { changed: unpublished } = await content.setPublished(items, false, req.user._id);
     await audit(db.adminAudit, { actorId: req.user._id, action: 'content_unpublish', targetId: items.length === 1 ? items[0].id : null, items: items.slice(0, 100), changed: unpublished });
     res.json({ unpublished });
+  });
+
+  // Only the diagram of notes without a valid one: the picked ids, or all (of one exam).
+  api.post('/admin/content/diagrams/fix', ...guard, async (req, res) => {
+    const body = z.union([
+      z.object({ ids: z.array(z.string().max(300)).min(1).max(500) }).strict(),
+      z.object({ all: z.literal(true), examId: z.string().max(60).optional() }).strict(),
+    ]).parse(req.body);
+    const job = await content.fixDiagrams({ ids: body.ids ?? null, examId: body.examId ?? null }, { actorId: req.user._id });
+    if (!job) return res.json({ job: null });
+    await audit(db.adminAudit, { actorId: req.user._id, action: 'content_job_start', targetId: job._id, diagrams: true, items: job.items.length });
+    res.status(201).json({ job: publicJob(job) });
   });
 
   api.post('/admin/content/regenerate', ...guard, async (req, res) => {
@@ -188,6 +203,8 @@ export function registerContentRoutes(api, { requireAuth, httpError, adminIds, c
   for (const type of ['notes', 'revision']) {
     api.get(`/content/${type}/:examId/:nodeId`, requireAuth, async (req, res) => {
       const { lang } = z.object({ lang: Lang.default('en') }).parse(req.query);
+      // Free plan: notes / revision of the free chapter(s) only (PRO_REQUIRED).
+      subscription?.assertOpen(req.user, req.params.examId, [req.params.nodeId]);
       const doc = await content.published(type, req.params.nodeId, lang);
       if (!doc) return res.status(404).json({ error: 'Coming soon', code: 'coming_soon' });
       res.json({ [type]: doc });
@@ -201,7 +218,22 @@ export function registerContentRoutes(api, { requireAuth, httpError, adminIds, c
     examId: z.string().max(60),
     nodeId: z.string().max(200).optional().nullable(),
   });
-  const savedRow = (d) => ({ id: d._id, kind: d.kind, refId: d.refId, title: d.title, examId: d.examId, nodeId: d.nodeId ?? null, savedAt: d.savedAt });
+  // Exam / subject names for the Library filters; scope = how the notes page opens the node.
+  const place = (examId, nodeId) => {
+    const exam = findExam(examId);
+    const subjectId = exam && nodeId ? subjectOfNode(examId, nodeId) : null;
+    const subject = subjectId ? getSyllabus(examId)?.subjects.find((s) => s.id === subjectId) : null;
+    const node = subjectId ? syllabusFor(examId, subjectId)?.getNode?.(nodeId) : null;
+    return {
+      examName: exam?.name ?? null, subjectId, subjectName: subject?.name ?? null,
+      ...(subjectId ? { scope: node ? 'node' : 'topic' } : {}),
+      ...(node?.titleHi ? { titleHi: node.titleHi } : {}),
+    };
+  };
+  const savedRow = (d) => ({
+    id: d._id, kind: d.kind, refId: d.refId, title: d.title, examId: d.examId, nodeId: d.nodeId ?? null, savedAt: d.savedAt,
+    ...place(d.examId, d.nodeId),
+  });
 
   api.post('/library/saved', requireAuth, async (req, res) => {
     const b = SavedBody.parse(req.body);

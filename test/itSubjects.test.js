@@ -86,6 +86,8 @@ test('old professional_it chapters: superseded in IBPS SO IT navigation only; id
     assert.ok(nav.includes(slug), slug);
     for (const e of [SO, RRB]) assert.equal(subjectSuperseded(e, slug), true, `${e}/${slug}`);
   }
+  // 2026-12-11: Data Structures is superseded by pk.programming_ds as well.
+  for (const e of [SO, RRB]) assert.equal(subjectSuperseded(e, 'data_structures'), true, `${e}/data_structures`);
   assert.ok(nav.includes('programming_ds'), 'C programming still lives there until Programming Languages ships');
   for (const [slug, prefix] of Object.entries(IT_SUPERSEDES)) {
     assert.equal(pk.supersededBy(SO, `pk.${slug}`), prefix);
@@ -148,17 +150,21 @@ const get = async (p) => {
 test('API: subject list, tree, old ids and lookup', async () => {
   const subjects = await get(`/syllabus/${SO}/subjects`);
   // Algorithms (al), OS (os) and DBMS (db) are superseded by their pk chapters: not listed.
-  const byPk = ['algorithms', 'operating_systems', 'dbms'];
+  const byPk = ['algorithms', 'operating_systems', 'dbms', 'data_structures'];
   for (const id of byPk) assert.ok(!subjects.body.subjects.some((x) => x.id === id), id);
   for (const s of IT_SUBJECTS.filter((x) => !byPk.includes(x.id))) {
     const row = subjects.body.subjects.find((x) => x.id === s.id);
     assert.deepEqual([row.hasTree, row.chapterCount, row.conceptCount], [true, COUNTS[s.prefix][0], COUNTS[s.prefix][2]]);
   }
-  // The db subject is superseded by pk.dbms (2026-12-09): no navigation; Data Structures still has its own tree.
+  // db and ds are superseded by pk.dbms / pk.programming_ds: no navigation; old ids still resolve.
   assert.equal((await get(`/syllabus/${SO}/dbms/tree`)).body.nodes.length, 0);
-  const ds = await get(`/syllabus/${SO}/data_structures/tree`);
-  assert.equal(ds.body.nodes.length, COUNTS.ds[0]);
-  assert.equal(ds.body.syllabusVersion, 1);
+  assert.equal((await get(`/syllabus/${SO}/data_structures/tree`)).body.nodes.length, 0);
+  assert.deepEqual(legacyTargets('ds.hashing'), { nodeId: 'ds.hashing', targets: ['pk.programming_ds.hashing_techniques'], match: 'exact' });
+  // Learning screens: /exams/:examId/syllabus lists no superseded subject.
+  for (const e of [SO, RRB]) {
+    const flat = (await get(`/exams/${e}/syllabus`)).body.subjects.map((x) => x.id);
+    for (const id of [...byPk, 'computer_networks']) assert.ok(!flat.includes(id), `${e}/${id}`);
+  }
   const old = await get(`/syllabus/${SO}/professional_it/tree?nodeId=pk.dbms.normalisation`);
   assert.equal(old.status, 200);
   // pk.dbms is shown again (2026-12-09): the old node is no longer superseded.

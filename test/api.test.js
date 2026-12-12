@@ -650,37 +650,31 @@ const freshAi = (extra = {}) => ({ source: 'ai', topicIds: [aiTopics.shift()], .
 test('a plan without AI credits: AI_NOT_IN_PLAN, no usage', async () => {
   const subs = new SubscriptionService(db, plans({ aiSetsPerDay: 0 }));
   const u = await db.users.findOne({ mobile: '8000000011' });
-  await assert.rejects(subs.reserveGeneration(u, { count: 5, source: 'ai' }), (e) => e.code === 'AI_NOT_IN_PLAN');
-});
-
-test('Pro fair use: 300 questions/day → DAILY_QUESTIONS', async () => {
-  const subs = new SubscriptionService(db, plans());
-  const u = { _id: 'fair-use-user', plan: { tier: 'pro', expiresAt: new Date(Date.now() + 86_400_000) } };
-  for (let i = 0; i < 7; i++) await subs.reserveGeneration(u, { count: 40, source: 'ai' });
-  await assert.rejects(subs.reserveGeneration(u, { count: 40, source: 'bank' }), (e) => e.code === 'DAILY_QUESTIONS');
-  await subs.reserveGeneration(u, { count: 20, source: 'bank' }); // exactly 300
+  assert.throws(() => subs.assertAllowed(u, { count: 5, source: 'ai' }), (e) => e.code === 'AI_NOT_IN_PLAN');
 });
 
 test('expired Pro: Free limits apply immediately', async () => {
   let now = new Date();
   const subs = new SubscriptionService(db, plans(), () => now);
   const u = { _id: 'expiring-user', plan: { tier: 'pro', expiresAt: new Date(now.getTime() + 1000) } };
-  await subs.reserveGeneration(u, { count: 30, source: 'ai' });
+  subs.assertAllowed(u, { count: 30, source: 'ai' });
   now = new Date(now.getTime() + 2000);
-  await assert.rejects(subs.reserveGeneration(u, { count: 30, source: 'bank' }), (e) => e.code === 'SET_SIZE');
+  assert.throws(() => subs.assertAllowed(u, { count: 30, source: 'bank' }), (e) => e.code === 'SET_SIZE');
   const st = await subs.status(u);
   assert.equal(st.tier, 'free');
   assert.equal(st.limits.maxQuestionsPerSet, 10);
 });
 
-test('daily limits reset at the student\'s local midnight; tz changes are rate-limited', async () => {
+test('daily counts start again at the student\'s local midnight; tz changes are rate-limited', async () => {
   // 2026-11-21 20:00 UTC = 22 Nov 01:30 in India, but still 21 Nov in New York.
   const now = new Date('2026-11-21T20:00:00Z');
   const subs = new SubscriptionService(db, plans(), () => now);
   const india = { _id: 'tz-india' };
   const ny = { _id: 'tz-ny', tzOffsetMinutes: -300 };
-  assert.match((await subs.reserveGeneration(india, { count: 5, source: 'bank' }))._id, /2026-11-22$/);
-  assert.match((await subs.reserveGeneration(ny, { count: 5, source: 'bank' }))._id, /2026-11-21$/);
+  await subs.recordSet(india, { count: 5 });
+  await subs.recordSet(ny, { count: 5 });
+  assert.ok(await db.usage.findOne({ _id: 'tz-india:2026-11-22' }));
+  assert.ok(await db.usage.findOne({ _id: 'tz-ny:2026-11-21' }));
   assert.equal(await subs.resetsAt(ny), '2026-11-22T05:00:00.000Z');
 
   // PATCH /auth/me stores the offset; a second change within 24 h is ignored.

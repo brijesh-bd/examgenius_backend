@@ -175,31 +175,29 @@ export const config = {
     correctMark: 1,
     negativeMark: 0.25,
   },
-  // Free vs Pro. Limits are enforced on the server; the app only displays them.
+  // Free vs Pro, enforced on the server. Attempts are never counted: practice
+  // and chapter tests of an open chapter are unlimited on both plans.
   plans: {
-    // Daily limits reset at the student's local midnight (see subscription.js).
-    // aiSetsPerDay: AI-generated sets per day (0 = none, null = no separate
-    // cap). Bank and AI sets both count toward setsPerDay.
+    // aiSetsPerDay: 0 = no AI-generated sets on this plan, null = included.
     free: {
-      setsPerDay: Number(env.FREE_SETS_PER_DAY ?? 2),
-      aiSetsPerDay: optionalNumber(env.FREE_AI_SETS_PER_DAY, 1),
+      // Free sets come from the question bank only (no AI-generated sets).
+      aiSetsPerDay: optionalNumber(env.FREE_AI_SETS_PER_DAY, 0),
       maxQuestionsPerSet: Number(env.FREE_MAX_QUESTIONS_PER_SET ?? 10),
       // Every generated set is saved to the Library automatically, so saved
       // sets are unlimited by default. Set FREE_MAX_SAVED to cap them again.
       maxSaved: env.FREE_MAX_SAVED ? Number(env.FREE_MAX_SAVED) : null,
       customCount: false,
-      // Mock tests have their own daily count (a full mock is far larger than a practice set).
-      mocksPerDay: optionalNumber(env.FREE_MOCKS_PER_DAY, 2),
+      // The first N chapters of every subject of every exam are free; the rest
+      // is Pro (services/freeAccess.js). "none" = no chapter limit.
+      freeChaptersPerSubject: optionalNumber(env.FREE_CHAPTERS_PER_SUBJECT, 1),
+      // Full-length tests per ACCOUNT (not per day). "none" = no limit.
+      fullMocksTotal: optionalNumber(env.FREE_FULL_MOCKS, 1),
     },
     pro: {
-      // Fair use: generous, but caps a runaway AI bill.
-      questionsPerDay: Number(env.PRO_QUESTIONS_PER_DAY ?? 300),
       aiSetsPerDay: optionalNumber(env.PRO_AI_SETS_PER_DAY, null),
       maxQuestionsPerSet: Number(env.PRO_MAX_QUESTIONS_PER_SET ?? 40),
       customCount: true,
-      mocksPerDay: optionalNumber(env.PRO_MOCKS_PER_DAY, null),
     },
-    trialDays: Number(env.TRIAL_DAYS ?? 7),
     // Shown on the Plans screen (prices include GST). Payment is not wired yet.
     offers: [
       { id: "pro_monthly", months: 1, priceInr: 99 },

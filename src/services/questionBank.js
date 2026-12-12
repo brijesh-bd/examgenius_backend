@@ -308,11 +308,7 @@ export class QuestionBank {
     let again = [];
     if (repeatOrder?.length) {
       // Ordered repeats among the seen questions that match this request.
-      const rank = new Map(repeatOrder.map((id, i) => [id, i]));
-      const ids = await this.#matchingIds(scope, repeatOrder);
-      const ordered = ids.sort((x, y) => rank.get(x) - rank.get(y)).slice(0, count - fresh.length);
-      const docs = new Map((await this.bank.find({ _id: { $in: ordered } }).toArray()).map((d) => [d._id, d]));
-      again = ordered.filter((id) => docs.has(id)).map((id) => fromBankDoc(docs.get(id), language));
+      again = await this.#ordered(scope, repeatOrder, count - fresh.length);
     }
     if (fresh.length + again.length < count) {
       again.push(...(await this.pick({ ...scope, count: count - fresh.length - again.length, excludeIds: [...fresh, ...again].map((q) => q.bankId) })));
@@ -320,9 +316,17 @@ export class QuestionBank {
     return Object.assign([...fresh, ...again], { repeats: again.length });
   }
 
+  /** The first [count] of [ids] (in their order) that match a pick scope, as questions. */
+  async #ordered(scope, ids, count) {
+    const match = new Set(await this.#matchingIds(scope, ids));
+    const take = ids.filter((id) => match.has(id)).slice(0, count);
+    const docs = new Map((await this.bank.find({ _id: { $in: take } }).toArray()).map((d) => [d._id, d]));
+    return take.filter((id) => docs.has(id)).map((id) => fromBankDoc(docs.get(id), scope.language));
+  }
+
   /** Ids among [ids] that match a pick scope (same filters as pick). */
-  async #matchingIds({ topicIds, nodeIds, inheritedNodeIds, includeUntagged, difficulty, language, examId, stage }, ids) {
-    const match = { _id: { $in: ids }, source: 'ai', topicId: { $in: topicIds }, ...NOT_REJECTED, ...scopeFilter({ examId, stage }) };
+  async #matchingIds({ topicIds, nodeIds = null, inheritedNodeIds = [], includeUntagged = false, difficulty, language, examId, stage, eligibleOnly = false }, ids) {
+    const match = { _id: { $in: ids }, source: 'ai', topicId: { $in: topicIds }, ...(eligibleOnly ? ELIGIBLE : NOT_REJECTED), ...scopeFilter({ examId, stage }) };
     if (difficulty && difficulty !== 'mixed') match.difficulty = difficulty;
     match.$and = [hasLang(language), ...(nodeIds ? [nodeScope(nodeIds, inheritedNodeIds, includeUntagged)] : [])];
     return (await this.bank.find(match, { projection: { _id: 1 } }).toArray()).map((d) => d._id);
@@ -466,15 +470,21 @@ export class QuestionBank {
   /**
    * [count] distinct approved questions: unseen first, then seen; difficulty
    * null = any level. Never returns duplicates (excludeIds grows as it picks).
+   * unseenOnly: no seen questions. repeatOrder (bank ids): which seen ones come
+   * first; without it they are random.
    */
-  async pickEligible({ topicIds, difficulty = null, language, count, excludeIds = [], seenIds = [], examId = null, stage = null, budget = undefined }) {
+  async pickEligible({ topicIds, difficulty = null, language, count, excludeIds = [], seenIds = [], examId = null, stage = null, budget = undefined, unseenOnly = false, repeatOrder = null }) {
     const fresh = await this.pick({ topicIds, difficulty, language, count, excludeIds: [...excludeIds, ...seenIds], eligibleOnly: true, examId, stage, budget });
-    if (fresh.length >= count) return fresh;
+    if (fresh.length >= count || unseenOnly) return fresh;
+    const excluded = new Set([...excludeIds, ...fresh.map((q) => q.bankId)]);
+    const first = repeatOrder?.length
+      ? await this.#ordered({ topicIds, difficulty, language, examId, stage, eligibleOnly: true }, repeatOrder.filter((id) => !excluded.has(id)), count - fresh.length)
+      : [];
     const again = await this.pick({
-      topicIds, difficulty, language, count: count - fresh.length, examId, stage, budget,
-      excludeIds: [...excludeIds, ...fresh.map((q) => q.bankId)], eligibleOnly: true,
+      topicIds, difficulty, language, count: count - fresh.length - first.length, examId, stage, budget,
+      excludeIds: [...excluded, ...first.map((q) => q.bankId)], eligibleOnly: true,
     });
-    return [...fresh, ...again];
+    return [...fresh, ...first, ...again];
   }
 
   // ── Moderation ────────────────────────────────────────────────────────────

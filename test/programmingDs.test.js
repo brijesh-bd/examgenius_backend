@@ -1,4 +1,4 @@
-// Professional Knowledge (IT) → Programming and Data Structures: 18 chapters,
+// Professional Knowledge (IT) → Programming and Data Structures: 19 chapters,
 // bilingual titles, priority, supplementary status, stable ids, test defaults. No database.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,10 +15,11 @@ const CHAPTERS = [
   ['pointers_memory', H, 11], ['structures_files', MD, 11], ['oop', H, 12], ['ds_fundamentals', MD, 8],
   ['linked_lists', H, 9], ['stacks', VH, 10], ['queues', VH, 9], ['trees', VH, 10], ['advanced_trees', H, 10],
   ['graphs_ds', H, 13], ['searching', VH, 7], ['sorting', VH, 12], ['design_techniques', MD, 9], ['complexity', VH, 14],
+  ['hashing_techniques', H, 8], // 2026-12-11: from Data Structures (ds.hashing)
 ];
 
 for (const examId of EXAMS) {
-  test(`${examId}: Programming and Data Structures has 18 chapters in order with priority`, () => {
+  test(`${examId}: Programming and Data Structures has 19 chapters in order with priority`, () => {
     const pk = syllabusFor(examId, 'professional_it');
     const [ch] = pk.tree(examId, 'pk.programming_ds');
     assert.equal(ch.titleHi, 'प्रोग्रामिंग और डेटा स्ट्रक्चर');

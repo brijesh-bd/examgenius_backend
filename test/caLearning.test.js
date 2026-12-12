@@ -377,7 +377,7 @@ test('no records / insufficient / period required', async () => {
   assert.equal((await call('POST', '/current-affairs/learn/notes', body())).status, 401);
 });
 
-test('practice and mock: sessions from the shared pool, source ids kept, no repeated questions, limits', async () => {
+test('practice and mock: sessions from the shared pool, source ids kept, no repeated questions', async () => {
   const p1 = await call('POST', '/current-affairs/learn/practice', body({ count: 5, requestKey: 'ca-practice-1' }), alice);
   assert.equal(p1.status, 201, JSON.stringify(p1.body));
   assert.equal(p1.body.session.questions.length, 5);
@@ -400,15 +400,12 @@ test('practice and mock: sessions from the shared pool, source ids kept, no repe
   assert.equal(out.status, 409);
   assert.equal(out.body.code, 'CA_NO_NEW_QUESTIONS');
 
-  // Daily mock limit (3 in this config): bob uses 3, the 4th is refused.
+  // No daily mock limit: bob takes three in a row.
   // (November now has 4 records → a 16-question pool: three 5-question mocks fit.)
   for (let i = 0; i < 3; i++) {
     const r = await call('POST', '/current-affairs/learn/mock', body({ count: 5 }), bob);
     assert.equal(r.status, 201, JSON.stringify(r.body));
   }
-  const limited = await call('POST', '/current-affairs/learn/mock', body({ count: 5 }), bob);
-  assert.equal(limited.status, 403);
-  assert.equal(limited.body.code, 'DAILY_MOCKS');
 });
 
 test('status endpoint reflects cache state (and outdated content is not ready)', async () => {

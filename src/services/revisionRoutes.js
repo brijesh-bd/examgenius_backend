@@ -20,7 +20,7 @@ import { stepTimer } from './aiLog.js';
 
 const Lang = z.enum(['en', 'hi']);
 
-export function registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, store, generator, notesQuota, categoryIds, jobs = null, leasePollMs = 2000, leaseWaitMs = 5 * 60_000, timingLog = null }) {
+export function registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, store, generator, notesQuota, categoryIds, jobs = null, leasePollMs = 2000, leaseWaitMs = 5 * 60_000, timingLog = null, subscription = null }) {
   function resolve(examId, itemId) {
     const exam = findExam(examId);
     if (!exam) throw httpError(404, 'Unknown exam');
@@ -126,6 +126,8 @@ export function registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, s
   api.get('/revision/content', requireAuth, async (req, res) => {
     const q = z.object({ examId: z.string().max(60), itemId: z.string().max(160), language: Lang.default('en') }).parse(req.query);
     const meta = resolve(q.examId, q.itemId);
+    // Free plan: revision of the free chapter(s) only (PRO_REQUIRED).
+    subscription?.assertOpen(req.user, meta.exam.id, [meta.item.id], meta.subject.id);
     // A copy from an older revision version is still served (outdated: true);
     // the student may ask for the new format via POST /revision/generate.
     const found = await store.readable({ itemId: meta.item.id, language: q.language, syllabusVersion: SYLLABUS_VERSION });

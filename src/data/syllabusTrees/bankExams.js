@@ -236,7 +236,7 @@ const pyqChapters = (stages, notice = null) => {
  * `db` (DBMS) subjects are superseded by their pk chapters (2026-12-09): hidden from
  * learning screens, ids still resolve.
  */
-const BY_PK = ['algorithms', 'operating_systems', 'dbms'];
+const BY_PK = ['algorithms', 'operating_systems', 'dbms', 'data_structures'];
 /** The dedicated `cn` subject is superseded by pk.computer_networks as well (2026-12-09). */
 const cnByPk = (map) => supersede(map, Object.fromEntries(CN_CHAPTERS.map((c) => [c, 'pk'])));
 const itSubjects = (make) =>

@@ -556,6 +556,15 @@ M collision_resolution | Collision Resolution | Collision Resolution की व�
 M open_addressing | Open Addressing | Open Addressing की विधि
 M chaining | Chaining | Chaining की विधि
 M amortized | Amortized Analysis | Amortized Analysis की विधि
+T hashing_techniques | Hashing Techniques | Hashing की तकनीकें | ${N}; ${C}
+M load_factor | Hash Table and Load Factor | Hash Table और Load Factor
+M hash_function_methods | Hash Functions: Division, Mid-square and Folding | Hash Functions: Division, Mid-square और Folding
+M separate_chaining | Separate Chaining | Separate Chaining (पृथक श्रृंखलन)
+M linear_probing | Linear Probing and Primary Clustering | Linear Probing और Primary Clustering
+M quadratic_double | Quadratic Probing and Double Hashing | Quadratic Probing और Double Hashing
+M probe_numericals | Probe Count and Final Table Numericals | Probe Count और Final Table के संख्यात्मक प्रश्न
+M rehashing | Rehashing | Rehashing की विधि
+M hashing_applications | Applications of Hashing | Hashing के अनुप्रयोग
 T c_programming | Programming in C | सी में प्रोग्रामिंग | ${T}; ${C}
 M data_types_operators | Data Types, Operators and Precedence | डेटा प्रकार, संचालक और वरीयता
 M control_flow | Control Flow and Loops | नियंत्रण प्रवाह और लूप
@@ -2258,7 +2267,7 @@ export const PROFESSIONAL_IT_PRIORITY = {
   ...cn('high', ['data_link', 'devices_switching', 'mac_ethernet', 'network_layer', 'udp', 'security']),
   ...cn('medium', ['introduction', 'network_types', 'transmission', 'wireless', 'performance', 'management']),
   ...pds('very_high', ['stacks', 'queues', 'trees', 'searching', 'sorting', 'complexity']),
-  ...pds('high', ['pointers_memory', 'oop', 'linked_lists', 'advanced_trees', 'graphs_ds']),
+  ...pds('high', ['pointers_memory', 'oop', 'linked_lists', 'advanced_trees', 'graphs_ds', 'hashing_techniques']),
   ...pds('medium', ['fundamentals', 'data_types_operators', 'control_functions', 'arrays_strings', 'structures_files', 'ds_fundamentals', 'design_techniques']),
 };
 

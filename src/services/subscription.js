@@ -1,20 +1,26 @@
 /**
- * Free vs Pro: entitlements and daily usage limits.
+ * Free vs Pro: entitlements.
  *
  * A user's plan lives on the user document:
- *   plan: { tier: 'pro', source: 'trial' | 'manual' | 'purchase', expiresAt: Date }
- *   trialUsed: true
+ *   plan: { tier: 'pro', source: 'manual' | 'purchase', expiresAt: Date }
+ *   fullMocksUsed: number   (full-length tests started on the Free plan, lifetime)
  * No plan (or an expired one) = Free, immediately.
  *
- * Daily counters live in `usage` with _id "<userId>:<YYYY-MM-DD>", where the
- * date is the student's LOCAL date (user.tzOffsetMinutes, default India
- * +330), so limits reset at the student's midnight.
- *   sets:      practice sets today (bank + AI)
- *   aiSets:    AI-generated sets today
- *   questions: questions served today (Pro fair use)
+ * Free = the first chapter(s) of every subject (services/freeAccess.js) and
+ * plans.free.fullMocksTotal full-length tests per account; the rest needs Pro
+ * (LimitError 'PRO_REQUIRED').
+ *
+ * A chapter is locked only because it is not a free chapter and the student is
+ * not Pro. Practice sets and chapter tests of an open chapter are unlimited:
+ * the number of attempts never locks anything.
+ *
+ * `usage` (_id "<userId>:<YYYY-MM-DD>", the student's LOCAL date) only counts
+ * today's practice for display: { sets, questions }.
  */
+import { isNodeFree, subjectOfNode } from './freeAccess.js';
+
 export class LimitError extends Error {
-  /** @param {'DAILY_SETS'|'DAILY_AI_SETS'|'AI_NOT_IN_PLAN'|'DAILY_QUESTIONS'|'SET_SIZE'|'SAVED_LIMIT'} code */
+  /** @param {'AI_NOT_IN_PLAN'|'SET_SIZE'|'SAVED_LIMIT'|'PRO_REQUIRED'} code */
   constructor(code, message, details = {}) {
     super(message);
     this.code = code;
@@ -68,6 +74,55 @@ export class SubscriptionService {
     return this.isPro(user) ? this.cfg.pro : this.cfg.free;
   }
 
+  /** Free chapters per subject for this user; null = every chapter open (Pro, or no limit set). */
+  chapterLimit(user) {
+    return this.isPro(user) ? null : (this.cfg.free?.freeChaptersPerSubject ?? null);
+  }
+
+  /** True when this user may open [nodeId] (Pro: always). */
+  canOpen(user, examId, nodeId, subjectId = null) {
+    return isNodeFree(examId, subjectId, nodeId, this.chapterLimit(user));
+  }
+
+  /**
+   * Throws PRO_REQUIRED unless every id is open to this user. knownOnly: ids
+   * that are not part of this exam's syllabus (e.g. current affairs) stay open.
+   */
+  assertOpen(user, examId, ids, subjectId = null, { knownOnly = false } = {}) {
+    const locked = ids
+      .filter((id) => !knownOnly || subjectOfNode(examId, id))
+      .filter((id) => !this.canOpen(user, examId, id, subjectId));
+    if (locked.length) {
+      throw new LimitError('PRO_REQUIRED', 'This chapter is part of Pro. Upgrade to open every chapter.', { examId, locked });
+    }
+  }
+
+  /**
+   * Full-length tests on the Free plan: plans.free.fullMocksTotal per account
+   * (atomic). Pro / no limit -> null. Give it back with [releaseFullMock].
+   */
+  async reserveFullMock(user) {
+    if (this.isPro(user)) return null;
+    const max = this.cfg.free?.fullMocksTotal;
+    if (max == null) return null;
+    const updated = max > 0
+      ? await this.users.findOneAndUpdate(
+        { _id: user._id, fullMocksUsed: { $not: { $gte: max } } },
+        { $inc: { fullMocksUsed: 1 } },
+        { returnDocument: 'after' },
+      )
+      : null;
+    if (updated) return { userId: user._id };
+    throw new LimitError('PRO_REQUIRED', `The Free plan includes ${max} full-length test. Upgrade for unlimited tests.`, {
+      reason: 'FULL_MOCKS',
+      max,
+    });
+  }
+
+  async releaseFullMock(reservation) {
+    if (reservation) await this.users.updateOne({ _id: reservation.userId }, { $inc: { fullMocksUsed: -1 } });
+  }
+
   tzOffset(user) {
     return isValidTzOffset(user?.tzOffsetMinutes) ? user.tzOffsetMinutes : DEFAULT_TZ_OFFSET_MIN;
   }
@@ -91,7 +146,7 @@ export class SubscriptionService {
 
   /**
    * Stores the device's UTC offset. A change is accepted at most once per
-   * 24 h, so switching timezones cannot be used to reset the daily limits.
+   * 24 h.
    * Returns the (possibly unchanged) user.
    */
   async setTimezone(user, offsetMin) {
@@ -110,14 +165,7 @@ export class SubscriptionService {
     );
   }
 
-  /**
-   * Checks the request against the plan and RESERVES today's quota in one
-   * atomic update (so double taps cannot exceed it). Call [release] if the
-   * set then fails.
-   *
-   * @param {{ count: number, source: 'bank'|'ai' }} req
-   */
-  /** Plan rules that need no usage data (checked before anything else). */
+  /** Plan rules of one set: its size and AI questions. Never how many sets were made before. */
   assertAllowed(user, { count, source }) {
     const limits = this.limitsFor(user);
     if (source === 'ai' && limits.aiSetsPerDay === 0) {
@@ -130,92 +178,12 @@ export class SubscriptionService {
     }
   }
 
-  async reserveGeneration(user, { count, source }) {
-    this.assertAllowed(user, { count, source });
-    const limits = this.limitsFor(user);
-    const ai = source === 'ai';
-
-    const _id = this.#usageId(user);
-    // $not form so a counter that does not exist yet counts as 0: a day that
-    // started with a mock test has a usage doc holding only `mocks`, and a
-    // plain $lt / $lte never matches a missing field (that blocked practice).
-    const condition = {};
-    if (limits.setsPerDay != null) condition.sets = { $not: { $gte: limits.setsPerDay } };
-    if (limits.questionsPerDay != null) condition.questions = { $not: { $gt: limits.questionsPerDay - count } };
-    if (ai && limits.aiSetsPerDay != null) condition.aiSets = { $not: { $gte: limits.aiSetsPerDay } };
-    try {
-      const updated = await this.usage.findOneAndUpdate(
-        { _id, ...condition },
-        {
-          $inc: { sets: 1, questions: count, aiSets: ai ? 1 : 0 },
-          $setOnInsert: { userId: user._id, date: this.#today(user) },
-        },
-        { upsert: true, returnDocument: 'after' },
-      );
-      if (updated) return { _id, count, ai };
-    } catch (err) {
-      // Upsert collided with an existing doc that failed the condition = limit hit.
-      if (err?.code !== 11000) throw err;
-    }
-
-    // Which limit was hit (most specific first).
-    const usage = await this.usageToday(user);
-    const resetsAt = this.resetsAt(user);
-    if (limits.setsPerDay != null && usage.sets >= limits.setsPerDay) {
-      throw new LimitError('DAILY_SETS', `Your plan allows ${limits.setsPerDay} practice sets per day`, {
-        max: limits.setsPerDay,
-        resetsAt,
-      });
-    }
-    if (ai && limits.aiSetsPerDay != null && usage.aiSets >= limits.aiSetsPerDay) {
-      throw new LimitError('DAILY_AI_SETS', `Your plan allows ${limits.aiSetsPerDay} AI-generated set(s) per day`, {
-        max: limits.aiSetsPerDay,
-        resetsAt,
-      });
-    }
-    throw new LimitError('DAILY_QUESTIONS', `Daily fair-use limit of ${limits.questionsPerDay} questions reached`, {
-      max: limits.questionsPerDay,
-      resetsAt,
-    });
-  }
-
-  /**
-   * Reserves one mock test for today (atomic, like [reserveGeneration]).
-   * mocksPerDay null/undefined = unlimited. Give it back with [releaseMock]
-   * if the test cannot be assembled.
-   */
-  async reserveMock(user) {
-    const max = this.limitsFor(user).mocksPerDay;
-    if (max == null) return null;
-    const _id = this.#usageId(user);
-    try {
-      const updated = await this.usage.findOneAndUpdate(
-        { _id, mocks: { $not: { $gte: max } } },
-        { $inc: { mocks: 1 }, $setOnInsert: { userId: user._id, date: this.#today(user) } },
-        { upsert: true, returnDocument: 'after' },
-      );
-      if (updated) return { _id };
-    } catch (err) {
-      if (err?.code !== 11000) throw err;
-    }
-    throw new LimitError('DAILY_MOCKS', `Your plan allows ${max} mock test(s) per day`, { max, resetsAt: this.resetsAt(user) });
-  }
-
-  async releaseMock(reservation) {
-    if (reservation) await this.usage.updateOne({ _id: reservation._id }, { $inc: { mocks: -1 } });
-  }
-
-  /** Gives back a reservation (set failed) or trims it (fewer questions). */
-  async release(reservation, { unusedQuestions = reservation.count, refundSet = true } = {}) {
+  /** Counts a set that was made (shown on My Plan; never a limit). */
+  async recordSet(user, { count }) {
     await this.usage.updateOne(
-      { _id: reservation._id },
-      {
-        $inc: {
-          sets: refundSet ? -1 : 0,
-          aiSets: refundSet && reservation.ai ? -1 : 0,
-          questions: -unusedQuestions,
-        },
-      },
+      { _id: this.#usageId(user) },
+      { $inc: { sets: 1, questions: count }, $setOnInsert: { userId: user._id, date: this.#today(user) } },
+      { upsert: true },
     );
   }
 
@@ -227,18 +195,6 @@ export class SubscriptionService {
         max: limits.maxSaved,
       });
     }
-  }
-
-  /** One free trial per account. */
-  async startTrial(user) {
-    if (user.trialUsed) throw Object.assign(new Error('Free trial already used'), { status: 409 });
-    if (this.isPro(user)) throw Object.assign(new Error('You already have Pro'), { status: 409 });
-    const expiresAt = new Date(this.now().getTime() + this.cfg.trialDays * 86_400_000);
-    return this.users.findOneAndUpdate(
-      { _id: user._id, trialUsed: { $ne: true } },
-      { $set: { plan: { tier: 'pro', source: 'trial', expiresAt }, trialUsed: true } },
-      { returnDocument: 'after' },
-    );
   }
 
   /** Admin/payment hook: extend Pro by [days] from max(now, current expiry). */
@@ -254,34 +210,38 @@ export class SubscriptionService {
     );
   }
 
+  #fullMocks(user, pro) {
+    const total = pro ? null : (this.cfg.free?.fullMocksTotal ?? null);
+    const used = user.fullMocksUsed ?? 0;
+    return { total, used, left: total == null ? null : Math.max(0, total - used) };
+  }
+
   /** What the app shows on "My Plan", Plans and Create Practice. */
   async status(user) {
     const pro = this.isPro(user);
     const usage = await this.usageToday(user);
     const limits = this.limitsFor(user);
-    const left = (max, used) => (max == null ? null : Math.max(0, max - used));
     return {
       tier: pro ? 'pro' : 'free',
       source: pro ? (user.plan.source ?? 'manual') : null,
       expiresAt: pro ? new Date(user.plan.expiresAt).toISOString() : null,
-      trialAvailable: !pro && !user.trialUsed,
-      trialDays: this.cfg.trialDays,
       limits: {
-        setsPerDay: limits.setsPerDay ?? null,
+        // null = not limited (kept for the app builds that read them).
+        setsPerDay: null,
+        questionsPerDay: null,
         aiSetsPerDay: limits.aiSetsPerDay ?? null,
-        questionsPerDay: limits.questionsPerDay ?? null,
         maxQuestionsPerSet: limits.maxQuestionsPerSet,
         maxSaved: limits.maxSaved ?? null,
         customCount: Boolean(limits.customCount),
         // Older app builds read this as "may use AI questions".
         freshAi: limits.aiSetsPerDay !== 0,
+        // Free: first N chapters of every subject; null = all chapters.
+        freeChaptersPerSubject: pro ? null : (this.cfg.free?.freeChaptersPerSubject ?? null),
       },
+      // Full-length tests: Free = a few per account; Pro = no limit (null).
+      fullMocks: this.#fullMocks(user, pro),
       usageToday: usage,
-      remainingToday: {
-        sets: left(limits.setsPerDay, usage.sets),
-        aiSets: left(limits.aiSetsPerDay, usage.aiSets),
-        questions: left(limits.questionsPerDay, usage.questions),
-      },
+      remainingToday: { sets: null, aiSets: limits.aiSetsPerDay === 0 ? 0 : null, questions: null },
       tzOffsetMinutes: this.tzOffset(user),
       resetsAt: this.resetsAt(user),
       offers: this.cfg.offers,

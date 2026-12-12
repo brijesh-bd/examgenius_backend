@@ -121,13 +121,12 @@ export function registerAdminRoutes(api, { requireAuth, httpError, db, adminIds 
       return new Set([...fromSessions, ...fromLogins].map(String)).size;
     };
     const pro = { 'plan.tier': 'pro', 'plan.expiresAt': { $gt: now } };
-    const [signups, active, total, suspended, activeSubs, trial, openReports] = await Promise.all([
+    const [signups, active, total, suspended, activeSubs, openReports] = await Promise.all([
       Promise.all(windows.map(([, from]) => db.users.countDocuments({ createdAt: { $gte: from } }))),
       Promise.all(windows.map(([, from]) => activeIn(from))),
       db.users.countDocuments({}),
       db.users.countDocuments({ status: 'suspended' }),
       db.users.countDocuments(pro),
-      db.users.countDocuments({ ...pro, 'plan.source': 'trial' }),
       openReportCount(db),
     ]);
     const byWindow = (vals) => Object.fromEntries(windows.map(([k], i) => [k, vals[i]]));
@@ -135,7 +134,7 @@ export function registerAdminRoutes(api, { requireAuth, httpError, db, adminIds 
       signups: byWindow(signups),
       activeUsers: byWindow(active),
       users: { total, suspended },
-      subscriptions: { active: activeSubs, trial, pro: activeSubs - trial },
+      subscriptions: { active: activeSubs, pro: activeSubs },
       openReports,
       generatedAt: now,
     });

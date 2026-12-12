@@ -62,7 +62,7 @@ Errors (JSON `{ error, code, details? }`):
 | 422 | `CA_SELECTION_TOO_LARGE` | More than 40 records (narrow the selection) |
 | 409 | `CA_NO_NEW_QUESTIONS` | The student already had every question of this pool |
 | 202 | `CA_GENERATING` | Another request is still generating the same content (after a short wait) |
-| 403 | `DAILY_SETS`, `SET_SIZE`, `DAILY_MOCKS` | Plan limits |
+| 403 | `SET_SIZE` | Plan limits |
 | 429 | `NOTES_HOURLY` | AI generation quota |
 | 502/503 | `AI_INCOMPLETE`, `AI_TRUNCATED`, `AI_OVERLOADED`, `AI_TIMEOUT`, `AI_QUOTA_EXHAUSTED`, `AI_NOT_CONFIGURED` | AI failures (nothing saved) |
 | 401 / 403 | — / `FORBIDDEN` | Not logged in / not an admin |

@@ -12,7 +12,7 @@ import { closeEnough, computeExpected } from './answerCheck.js';
 import { hasLang, langsOf } from './questionBank.js';
 import {
   DIAGRAM_SCHEMA, MARKDOWN_SCHEMA, NOTES_SYSTEM, REVISION_SYSTEM,
-  buildDiagramPrompt, buildNotesPrompt, buildRevisionPrompt, finishNotes, looksHindi,
+  buildDiagramPrompt, buildNotesPrompt, buildRevisionPrompt, diagramState, finishNotes, looksHindi,
 } from './contentMarkdown.js';
 
 /**
@@ -31,6 +31,12 @@ import {
  * ai_usage_daily (IST day: calls, tokens, estimated cost; kept forever).
  *
  * Nothing is ever auto-published. Lite-model output is flagged `lite: true`.
+ *
+ * Diagrams: every note needs a valid one. A missing / broken diagram is asked
+ * for again on its own (DIAGRAM_TRIES); a note that still has none is kept as a
+ * draft flagged "diagram missing" and cannot be published. fixDiagrams() adds or
+ * repairs just the diagram of existing notes. On a published note the new text
+ * waits in `proposal` until an admin publishes it; students keep the old copy.
  */
 
 export const CONTENT_TYPES = ['notes', 'revision', 'questions'];
@@ -318,9 +324,9 @@ export function createContentAi(aiConfig, bankConfig, { usage, log = console, fe
   return {
     notes: (unit, lang) => markdownCall('content-notes', NOTES_SYSTEM, buildNotesPrompt(unit, lang), 16_384),
     revision: (unit, lang) => markdownCall('content-revision', REVISION_SYSTEM, buildRevisionPrompt(unit, lang), 8192),
-    async diagram(unit, lang, problems) {
+    async diagram(unit, lang, problems, markdown) {
       const r = await client.generate({
-        models: textModels, label: 'content-diagram', systemPrompt: NOTES_SYSTEM, prompt: buildDiagramPrompt(unit, lang, problems),
+        models: textModels, label: 'content-diagram', systemPrompt: NOTES_SYSTEM, prompt: buildDiagramPrompt(unit, lang, problems, markdown),
         schema: DIAGRAM_SCHEMA, temperature: 0.2, maxOutputTokens: 2048,
       });
       return String(r.json?.mermaid ?? '');
@@ -624,8 +630,8 @@ export class ContentGenerator {
       attempts++;
       try {
         if (!this.ai) throw Object.assign(new Error('AI is not configured (GEMINI_API_KEY)'), { code: 'AI_NOT_CONFIGURED', permanent: true });
-        const unit = unitById(req.examId, item.nodeId, item.type);
-        const result = await this.produce(unit, item, job._id);
+        const unit = unitById(item.examId ?? req.examId, item.nodeId, item.type);
+        const result = item.mode === 'diagram' ? await this.#diagramOnly(unit, item, job._id) : await this.produce(unit, item, job._id);
         const set = { status: 'done', attempts, error: null, leaseUntil: null, finishedAt: this.now(), result };
         await this.#setItem(job._id, item.id, set);
         return { set };
@@ -664,7 +670,8 @@ export class ContentGenerator {
     let diagramOk = false;
     let markdown = out.markdown;
     if (item.type === 'notes') {
-      ({ markdown, diagramOk } = await finishNotes(markdown, (problems) => this.ai.diagram(unit, lang, problems)));
+      ({ markdown, diagramOk } = await finishNotes(markdown, (problems, text) => this.ai.diagram(unit, lang, problems, text)));
+      if (!diagramOk) this.log.warn?.(`[content] notes ${unit.nodeId} (${lang}): no valid diagram — saved as "diagram missing"`);
     } else {
       markdown = markdown.replace(/```mermaid[\s\S]*?```/g, '').trim();
     }
@@ -679,10 +686,74 @@ export class ContentGenerator {
           diagramOk: item.type === 'notes' ? diagramOk : false, jobId, updatedAt: now, publishedAt: null, publishedBy: null,
         },
         $setOnInsert: { createdAt: now },
+        $unset: { proposal: '' },
       },
       { upsert: true },
     );
     return { contentId: _id, diagramOk, lite: isLiteModel(out.model ?? '') };
+  }
+
+  /** Adds / repairs only the diagram of a saved note; its text stays as it is. */
+  async #diagramOnly(unit, item, jobId) {
+    const _id = contentId('notes', unit.nodeId, item.lang);
+    const doc = await this.db.topicContent.findOne({ _id });
+    if (!doc) throw Object.assign(new Error('This note no longer exists'), { code: 'NOT_FOUND', permanent: true });
+    const before = doc.proposal?.markdown ?? doc.markdown;
+    const r = await finishNotes(before, (problems, text) => this.ai.diagram(unit, item.lang, problems, text));
+    if (!r.diagramOk) {
+      if (r.error) throw r.error;
+      throw Object.assign(new Error(`No valid diagram after several tries: ${r.problems.join('; ')}`), { code: 'DIAGRAM_MISSING', permanent: true });
+    }
+    const now = this.now();
+    // Guarded on the text we started from: an edit / regeneration meanwhile wins.
+    const saved = await this.db.topicContent.updateOne(
+      { _id, updatedAt: doc.updatedAt },
+      doc.status === 'published'
+        ? { $set: { proposal: { markdown: r.markdown, jobId, at: now }, updatedAt: now } }
+        : { $set: { markdown: r.markdown, diagramOk: true, updatedAt: now }, $unset: { proposal: '' } },
+    );
+    if (!saved.matchedCount) throw Object.assign(new Error('The note changed while its diagram was being made'), { code: 'CHANGED' });
+    return { contentId: _id, diagramOk: true, waitsForReview: true };
+  }
+
+  /** Notes (draft and published, both languages) whose diagram is missing or cannot be drawn. */
+  async #badDiagramNotes({ examId = null, ids = null } = {}) {
+    const cursor = this.db.topicContent
+      .find({ type: 'notes', ...(examId ? { examIds: examId } : {}), ...(ids ? { _id: { $in: ids } } : {}) })
+      .sort({ title: 1, _id: 1 });
+    const out = [];
+    for await (const d of cursor) if (diagramState(currentMarkdown(d)).state !== 'ok') out.push(d);
+    return out;
+  }
+
+  /**
+   * One job that makes only the diagrams of notes without a valid one.
+   * ids = the picked notes (null = all of them, optionally of one exam). Notes
+   * that are fine or already waiting in a running job are left out.
+   * Returns the job, or null when there is nothing to do.
+   */
+  async fixDiagrams({ ids = null, examId = null } = {}, { actorId = null } = {}) {
+    const docs = await this.#badDiagramNotes({ ids, examId });
+    const open = await this.db.contentJobs.find({ status: { $in: ['queued', 'running', 'paused_quota', 'paused'] }, 'items.mode': 'diagram' }).toArray();
+    const waiting = new Set(open.flatMap((j) => j.items.filter((i) => i.mode === 'diagram' && !TERMINAL_ITEM.includes(i.status)).map((i) => contentId('notes', i.nodeId, i.lang))));
+    const items = docs.filter((d) => !waiting.has(d._id)).map((d) => ({
+      id: crypto.randomUUID().slice(0, 8),
+      nodeId: d.nodeId, name: d.title, type: 'notes', mode: 'diagram', lang: d.lang,
+      // The exam whose syllabus has this node (the filter's exam when it shares the note).
+      examId: examId && d.examIds?.includes(examId) ? examId : d.examIds?.[0],
+      status: 'queued', attempts: 0, error: null,
+    }));
+    if (!items.length) return null;
+    const now = this.now();
+    const job = {
+      _id: crypto.randomUUID(),
+      status: 'queued',
+      request: normalizeRequest({ examId: items[0].examId, nodeIds: [...new Set(items.map((i) => i.nodeId))], types: ['notes'], langs: [...new Set(items.map((i) => i.lang))], skipExisting: false }),
+      label: 'diagrams',
+      createdBy: actorId, createdAt: now, updatedAt: now, pausedUntil: null, items,
+    };
+    await this.db.contentJobs.insertOne(job);
+    return job;
   }
 
   async #questions(unit, item, jobId) {
@@ -747,10 +818,16 @@ export class ContentGenerator {
 
   // ── Review / publish ──────────────────────────────────────────────────────
 
+  /** status 'diagram' = notes of any status whose diagram is missing or invalid. */
   async review({ status = 'draft', kind = null, examId = null, page = 1, pageSize = 20 }) {
+    if (status === 'diagram') {
+      const bad = await this.#badDiagramNotes({ examId });
+      return { items: bad.slice((page - 1) * pageSize, page * pageSize).map((d) => textRow(d)), total: bad.length, page, pageSize };
+    }
     const kinds = kind ? [kind] : ['notes', 'revision', 'questions'];
     const textKinds = kinds.filter((k) => k !== 'questions');
-    const tf = { status, ...(textKinds.length === 1 ? { type: textKinds[0] } : { type: { $in: textKinds } }), ...(examId ? { examIds: examId } : {}) };
+    // A published note with a new diagram waiting for approval is listed with the drafts.
+    const tf = { ...(status === 'draft' ? { $or: [{ status }, { proposal: { $exists: true } }] } : { status }), ...(textKinds.length === 1 ? { type: textKinds[0] } : { type: { $in: textKinds } }), ...(examId ? { examIds: examId } : {}) };
     const qf = { origin: 'content_generator', status: status === 'published' ? 'approved' : { $in: ['pending', 'needs_review'] }, ...(examId ? { examIds: examId } : {}) };
     const [tn, qn] = await Promise.all([
       textKinds.length ? this.db.topicContent.countDocuments(tf) : 0,
@@ -760,7 +837,7 @@ export class ContentGenerator {
     const items = [];
     if (skip < tn) {
       const docs = await this.db.topicContent.find(tf).sort({ updatedAt: -1, _id: 1 }).skip(skip).limit(pageSize).toArray();
-      items.push(...docs.map(textRow));
+      items.push(...docs.map((d) => textRow(d)));
     }
     if (items.length < pageSize && qn) {
       const qskip = Math.max(0, skip - tn);
@@ -779,13 +856,21 @@ export class ContentGenerator {
     }
     const d = await this.db.topicContent.findOne({ _id: id, type: kind });
     if (!d) return null;
-    const { _id, ...rest } = d;
-    return { kind, id: _id, ...rest };
+    const { _id, proposal, ...rest } = d;
+    return {
+      kind, id: _id, ...rest,
+      ...(proposal ? { markdown: proposal.markdown, update: true } : {}),
+      ...(kind === 'notes' ? { diagram: diagramState(currentMarkdown(d)).state } : {}),
+    };
   }
 
-  /** items: [{kind,id}] → number changed. */
+  /**
+   * items: [{kind,id}] → { changed, blocked }. Notes without a valid diagram
+   * are never published: they come back in `blocked` [{kind,id,title,diagram}].
+   */
   async setPublished(items, publish, actorId) {
     let n = 0;
+    const blocked = [];
     const now = this.now();
     for (const { kind, id } of items) {
       if (kind === 'questions') {
@@ -794,15 +879,34 @@ export class ContentGenerator {
           { $set: { status: publish ? 'approved' : 'pending', reviewedBy: actorId, reviewedAt: now, updatedAt: now } },
         );
         n += r.modifiedCount;
+      } else if (publish) {
+        const d = await this.db.topicContent.findOne({ _id: id, type: kind });
+        if (!d || (d.status !== 'draft' && !d.proposal)) continue;
+        const markdown = currentMarkdown(d);
+        if (kind === 'notes') {
+          const { state } = diagramState(markdown);
+          if (state !== 'ok') {
+            blocked.push({ kind, id, title: d.title, diagram: state });
+            continue;
+          }
+        }
+        const r = await this.db.topicContent.updateOne(
+          { _id: id, type: kind, updatedAt: d.updatedAt },
+          {
+            $set: { status: 'published', markdown, ...(kind === 'notes' ? { diagramOk: true } : {}), publishedAt: now, publishedBy: actorId, updatedAt: now },
+            $unset: { proposal: '' },
+          },
+        );
+        n += r.modifiedCount;
       } else {
         const r = await this.db.topicContent.updateOne(
-          { _id: id, type: kind, status: publish ? 'draft' : 'published' },
-          { $set: publish ? { status: 'published', publishedAt: now, publishedBy: actorId, updatedAt: now } : { status: 'draft', publishedAt: null, publishedBy: null, updatedAt: now } },
+          { _id: id, type: kind, status: 'published' },
+          { $set: { status: 'draft', publishedAt: null, publishedBy: null, updatedAt: now } },
         );
         n += r.modifiedCount;
       }
     }
-    return n;
+    return { changed: n, blocked };
   }
 
   /** Single-item job that regenerates one notes / revision copy or adds questions for a question's node. */
@@ -930,10 +1034,17 @@ function normalizeRequest(r) {
 
 const preview = (s, n = 200) => String(s ?? '').replace(/```[\s\S]*?```/g, ' ').replace(/[#*_>`|]/g, '').replace(/\s+/g, ' ').trim().slice(0, n);
 
+/** The text an admin reviews: the waiting diagram update, else the note itself. */
+const currentMarkdown = (d) => d.proposal?.markdown ?? d.markdown;
+
 function textRow(d) {
+  const diagram = d.type === 'notes' ? diagramState(currentMarkdown(d)).state : null;
   return {
     kind: d.type, id: d._id, nodeId: d.nodeId, title: d.title, lang: d.lang, status: d.status,
-    lite: Boolean(d.lite), model: d.model ?? null, updatedAt: d.updatedAt, diagramOk: d.diagramOk ?? null, preview: preview(d.markdown),
+    lite: Boolean(d.lite), model: d.model ?? null, updatedAt: d.updatedAt, preview: preview(d.markdown),
+    // 'ok' | 'missing' | 'invalid', checked on the text itself (null: revision has no diagram rule).
+    diagram, diagramOk: diagram ? diagram === 'ok' : null,
+    ...(d.proposal ? { update: true } : {}),
   };
 }
 
@@ -964,7 +1075,7 @@ export function publicJob(j) {
     startedAt: j.startedAt ?? null,
     finishedAt: j.finishedAt ?? null,
     items: j.items.map((i) => ({
-      id: i.id, nodeId: i.nodeId, name: i.name, type: i.type, lang: i.lang, status: i.status,
+      id: i.id, nodeId: i.nodeId, name: i.name, type: i.type, lang: i.lang, status: i.status, ...(i.mode ? { mode: i.mode } : {}),
       ...(i.error ? { error: i.error } : {}), attempts: i.attempts ?? 0, ...(i.result ? { result: i.result } : {}),
     })),
   };

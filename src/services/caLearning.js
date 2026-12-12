@@ -571,7 +571,7 @@ export function registerCaLearningRoutes(api, deps) {
     const body = GenerateBody.parse(req.body);
     const ctx = await resolve(type, body);
     const count = body.count ?? (type === 'mock' ? 20 : 10);
-    // Same requestKey (double tap, retry) → the same set, no second quota use.
+    // Same requestKey (double tap, retry) → the same set.
     if (body.requestKey) {
       const prev = await library.findByRequestKey(req.user._id, body.requestKey);
       if (prev) {
@@ -579,10 +579,7 @@ export function registerCaLearningRoutes(api, deps) {
         if (s) return res.status(201).json({ source: 'saved', session: toPublicSession(s) });
       }
     }
-    const reservation = type === 'mock'
-      ? await subscription.reserveMock(req.user)
-      : await subscription.reserveGeneration(req.user, { count, source: 'bank' });
-    const release = () => (type === 'mock' ? subscription.releaseMock(reservation) : subscription.release(reservation));
+    if (type === 'practice') subscription.assertAllowed(req.user, { count, source: 'bank' });
     try {
       const got = await generateShared(type, ctx, body.language, req.user._id);
       // No repeats: questions this student already had (any earlier session) are skipped.
@@ -634,7 +631,6 @@ export function registerCaLearningRoutes(api, deps) {
       });
       res.status(201).json({ source: got.source, session: toPublicSession(session), sources: got.doc.sources });
     } catch (err) {
-      await release();
       sendError(res, err);
     }
   };

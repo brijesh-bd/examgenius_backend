@@ -86,6 +86,8 @@ export async function connectDb({ uri, db: dbName }) {
     contentJobs: db.collection('content_jobs'),
     aiUsageDaily: db.collection('ai_usage_daily'),
     librarySaved: db.collection('library_saved'),
+    // Published notes the student has read (exam page ✓, Home recent activity).
+    notesRead: db.collection('notes_read'),
   };
 
   await Promise.all([
@@ -95,6 +97,8 @@ export async function connectDb({ uri, db: dbName }) {
     collections.contentJobs.createIndex({ createdAt: -1 }),
     collections.librarySaved.createIndex({ userId: 1, kind: 1, refId: 1 }, { unique: true }),
     collections.librarySaved.createIndex({ userId: 1, savedAt: -1 }),
+    collections.notesRead.createIndex({ userId: 1, examId: 1, nodeId: 1 }, { unique: true }),
+    collections.notesRead.createIndex({ userId: 1, readAt: -1 }),
     collections.questionBank.createIndex({ origin: 1, status: 1, createdAt: -1 }, { partialFilterExpression: { origin: { $type: 'string' } } }),
     collections.users.createIndex({ mobile: 1 }, { unique: true }),
     collections.users.createIndex(

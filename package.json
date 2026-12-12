@@ -20,6 +20,7 @@
     "syllabus": "node scripts/sync-syllabus.js",
     "gemini-live": "node scripts/gemini-live-check.js",
     "banking-coverage": "node scripts/banking-coverage-report.js",
+    "universal-syllabus": "node scripts/universal-syllabus.js",
     "syllabus-audit": "node scripts/syllabus-audit.js",
     "syllabus-backup": "node scripts/syllabus-backup.js",
     "bank-moderation": "node scripts/bank-moderation.js",

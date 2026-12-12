@@ -189,7 +189,7 @@ function summaryOf(session) {
   };
 }
 
-export function registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol, practice, history, toPublicSession, weak = WEAK_DEFAULTS }) {
+export function registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol, practice, history, toPublicSession, weak = WEAK_DEFAULTS, subscription = null }) {
   const examOr404 = (id) => {
     const exam = findExam(id);
     if (!exam) throw httpError(404, 'Unknown exam');
@@ -308,6 +308,16 @@ export function registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol
       }
       if (!topicIds.length) throw httpError(400, 'Select a subject or chapter');
       if (topicIds.some((id) => !topicInfo.has(id))) throw httpError(400, 'Unknown chapter for this exam');
+      // Free plan: a chosen chapter must be free; subject / mixed / weak sets
+      // use only the free chapters (PRO_REQUIRED when none is left).
+      if (subscription) {
+        if (body.mode === 'chapter') subscription.assertOpen(req.user, exam.id, body.nodeId ? [body.nodeId] : topicIds, body.subjectId ?? null);
+        else {
+          const open = topicIds.filter((id) => subscription.canOpen(req.user, exam.id, id));
+          if (!open.length) subscription.assertOpen(req.user, exam.id, topicIds);
+          topicIds = open;
+        }
+      }
 
       const attempted = await history.ids(userId, { examId: exam.id, attempts: { $gt: 0 } });
       const difficulty = body.difficulty === 'mixed' ? null : body.difficulty;

@@ -831,6 +831,55 @@ export const IT_LEGACY = {
   'pk.algorithms.graph_algorithms.topological': p('al.graph_algorithms.traversals.topological', 'al.graph_algorithms.traversals.components'),
 };
 /** Old nodes deliberately left for a later batch (C programming → Programming Languages, 3a-2). */
+/**
+ * Data Structures (ds) is superseded by pk.programming_ds (2026-12-11): old ds
+ * node → its place in pk, so notes and progress made on ds ids link up.
+ * Kept apart from IT_LEGACY (whose keys are old pk nodes).
+ */
+const pds = (...ids) => ids.map((id) => `pk.programming_ds.${id}`);
+const pe = (id) => ({ to: pds(id), match: 'exact' });
+const pp = (...ids) => ({ to: pds(...ids), match: 'partial' });
+export const DS_LEGACY = {
+  'ds.introduction': pp('ds_fundamentals', 'complexity'),
+  'ds.introduction.basics': pp('ds_fundamentals'),
+  'ds.introduction.complexity': pp('complexity'),
+  'ds.arrays_strings': pp('arrays_strings'),
+  'ds.arrays_strings.arrays': pp('arrays_strings.one_d', 'arrays_strings.two_d', 'arrays_strings.multi_d'),
+  'ds.arrays_strings.special_matrices': pp('arrays_strings.matrix_operations'),
+  'ds.arrays_strings.strings': pp('arrays_strings.string_basics', 'arrays_strings.string_operations'),
+  'ds.linked_lists': pe('linked_lists'),
+  'ds.linked_lists.singly': pe('linked_lists.singly'),
+  'ds.linked_lists.doubly_circular': pp('linked_lists.doubly', 'linked_lists.circular', 'linked_lists.circular_doubly'),
+  'ds.linked_lists.applications': pe('linked_lists.applications'),
+  'ds.stacks': pe('stacks'),
+  'ds.stacks.basics': pp('stacks.stack_basics', 'stacks.operations', 'stacks.array_impl', 'stacks.list_impl'),
+  'ds.stacks.applications': pp('stacks.notations', 'stacks.conversion', 'stacks.evaluation', 'stacks.call_stack'),
+  'ds.queues': pe('queues'),
+  'ds.queues.basics': pp('queues.queue_basics', 'queues.enqueue_dequeue', 'queues.implementation'),
+  'ds.queues.types': pp('queues.linear_queue', 'queues.circular_queue', 'queues.priority_queue', 'queues.deque'),
+  'ds.queues.applications': pe('queues.applications'),
+  'ds.trees': pp('trees'),
+  'ds.trees.basics': pe('trees.terminology'),
+  'ds.trees.binary_trees': pp('trees.binary_trees', 'trees.full_complete_perfect', 'trees.dfs_traversals', 'trees.level_order'),
+  'ds.trees.counting': pp('trees.binary_trees'),
+  'ds.search_trees': pp('trees.bst', 'trees.bst_operations', 'advanced_trees'),
+  'ds.search_trees.bst': pp('trees.bst', 'trees.bst_operations'),
+  'ds.search_trees.avl': pp('advanced_trees.avl', 'advanced_trees.rotations'),
+  'ds.search_trees.other_balanced': pp('advanced_trees.red_black', 'advanced_trees.b_trees'),
+  'ds.heaps': pp('advanced_trees.heap', 'advanced_trees.min_max_heap', 'advanced_trees.heap_operations', 'advanced_trees.heapify', 'advanced_trees.heap_priority_queue'),
+  'ds.heaps.binary_heap': pp('advanced_trees.heap', 'advanced_trees.min_max_heap', 'advanced_trees.heap_operations', 'advanced_trees.heapify'),
+  'ds.heaps.heap_applications': pp('advanced_trees.heap_priority_queue', 'sorting.heap_sort'),
+  'ds.graphs': pp('graphs_ds'),
+  'ds.graphs.basics': pp('graphs_ds.terminology', 'graphs_ds.directed_undirected', 'graphs_ds.weighted'),
+  'ds.graphs.representation': pp('graphs_ds.adjacency_matrix', 'graphs_ds.adjacency_list'),
+  'ds.graphs.traversal_basics': pp('graphs_ds.traversal', 'graphs_ds.bfs'),
+  'ds.hashing': pe('hashing_techniques'),
+  'ds.hashing.basics': pp('hashing_techniques.load_factor', 'hashing_techniques.hash_function_methods'),
+  'ds.hashing.collisions': pp('hashing_techniques.separate_chaining', 'hashing_techniques.linear_probing', 'hashing_techniques.quadratic_double', 'hashing_techniques.probe_numericals'),
+  'ds.hashing.advanced': pp('hashing_techniques.rehashing', 'hashing_techniques.hashing_applications'),
+  'ds.advanced': pp('advanced_trees.trie'),
+};
+
 export const IT_DEFERRED = ['pk.programming_ds', 'pk.programming_ds.c_programming'];
 /** pk chapters superseded once batch 1 ships (programming_ds waits for 3a-2). */
 // Empty since 2026-12-09: pk.algorithms, pk.operating_systems and pk.dbms are full

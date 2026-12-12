@@ -24,7 +24,7 @@ import { syllabusFor } from '../src/data/syllabusTrees/index.js';
 // RRB NTPC Maths: two leaves of the LCM & HCF chapter (rm.lcm_hcf → practice topic quant.lcm_hcf).
 const L1 = 'rm.lcm_hcf.methods.methods.prime_factor_method';
 const L2 = 'rm.lcm_hcf.methods.methods.division_method';
-import { dropEmptyHeadings, finishNotes, validateMermaid } from '../src/services/contentMarkdown.js';
+import { buildDiagramPrompt, buildNotesPrompt, diagramProblems, diagramState, dropEmptyHeadings, finishNotes, normalizeMermaid, validateMermaid } from '../src/services/contentMarkdown.js';
 import { computeExpected } from '../src/services/answerCheck.js';
 import { parseArgs } from '../scripts/generate.js';
 
@@ -211,11 +211,11 @@ test('mermaid validator: strict flowchart subset', () => {
   }
 });
 
-test('notes finishing: invalid diagram repaired once, else stripped; empty headings removed', async () => {
+test('notes finishing: invalid diagram repaired on its own, else stripped; empty headings removed', async () => {
   const md = '## Definition\nX.\n\n```mermaid\nflowchart TD\nA[bad --> B\n```\n\n## Trick\n\n## Exam facts\n- n(n−1)/2';
   const fixed = await finishNotes(md, async () => GOOD_DIAGRAM);
   assert.equal(fixed.diagramOk, true);
-  assert.ok(fixed.markdown.includes('A[Number] --> B[Even]'));
+  assert.ok(fixed.markdown.includes('A["Number"] --> B["Even"]'));
   assert.ok(!fixed.markdown.includes('## Trick'));
   const stripped = await finishNotes(md, async () => 'not a diagram');
   assert.equal(stripped.diagramOk, false);
@@ -226,6 +226,54 @@ test('notes finishing: invalid diagram repaired once, else stripped; empty headi
   assert.equal(added.diagramOk, true);
   assert.ok(added.markdown.indexOf('```mermaid') < added.markdown.indexOf('## Types'));
   assert.equal(dropEmptyHeadings('## A\n### B\ntext\n## C'), '## A\n### B\ntext');
+});
+
+test('mermaid normaliser: labels quoted, styling dropped, shapes and edge texts rewritten', () => {
+  const src = [
+    '```mermaid', 'graph td;', 'A[Mesh (full)] --> B((Hub));', 'B -- link --> C{"क्या यह सही है?"}', 'C -->|हाँ| D[[Sub]]', 'D -.-> E([End point])',
+    'subgraph Data Types', 'E:::big --> F[a<br/>b]', 'end', 'style A fill:#f00', 'classDef big fill:#fff', '```',
+  ].join('\n');
+  assert.equal(normalizeMermaid(src), [
+    'flowchart TD', 'A["Mesh (full)"] --> B(("Hub"))', 'B -->|"link"| C{"क्या यह सही है?"}', 'C -->|"हाँ"| D[["Sub"]]', 'D -.-> E("End point")',
+    'subgraph group5["Data Types"]', 'E --> F["a b"]', 'end',
+  ].join('\n'));
+  assert.deepEqual(diagramProblems(normalizeMermaid(src)), []);
+  // Canonical text does not change again.
+  assert.equal(normalizeMermaid(normalizeMermaid(src)), normalizeMermaid(src));
+  // Really broken lines stay broken.
+  assert.ok(diagramProblems(normalizeMermaid('flowchart TD\nA[Start --> B\nB --> C')).length);
+  assert.ok(diagramProblems(normalizeMermaid('flowchart TD\nA & B --> C')).length);
+  assert.ok(diagramProblems('flowchart TD\nA["x < y"] --> B --> C').length, 'angle brackets in a label');
+  assert.ok(diagramProblems('flowchart TD\nA["Topic"] --> B["Definition"]').length, 'two boxes are not a useful diagram');
+  assert.equal(diagramState('text').state, 'missing');
+  assert.equal(diagramState('```mermaid\nflowchart TD\nA[ --> B\n```').state, 'invalid');
+  assert.equal(diagramState(`\`\`\`mermaid\n${GOOD_DIAGRAM}\n\`\`\``).state, 'ok');
+});
+
+test('diagram retries: only the diagram, up to 3 times, told what was wrong; quota stops them', async () => {
+  const md = '## Definition\nCosts $& 5.\n\n## Types\n- a';
+  const seen = [];
+  const answers = ['nope', 'flowchart TD\nA[ --> B', GOOD_DIAGRAM];
+  const r = await finishNotes(md, async (problems, text) => {
+    seen.push(problems[0]);
+    assert.equal(text, md);
+    return answers[seen.length - 1];
+  });
+  assert.equal(r.diagramOk, true);
+  assert.equal(seen.length, 3);
+  assert.equal(seen[0], 'no diagram');
+  assert.ok(seen[1].includes('flowchart'));
+  assert.ok(r.markdown.includes('Costs $& 5.'), 'note text untouched');
+  let calls = 0;
+  const none = await finishNotes(md, async () => { calls++; return 'nope'; });
+  assert.deepEqual([none.diagramOk, calls, none.markdown], [false, 3, md]);
+  calls = 0;
+  const quota = Object.assign(new Error('q'), { quotaExhausted: true, quota: { violations: [{ id: 'PerDay' }] } });
+  const q = await finishNotes(md, async () => { calls++; throw quota; });
+  assert.deepEqual([q.diagramOk, calls, q.error], [false, 1, quota]);
+  const unit = { examNames: ['X'], subjectName: 'S', path: ['S', 'T'], name: 'T' };
+  for (const lang of ['en', 'hi']) assert.match(buildNotesPrompt(unit, lang), /MANDATORY[\s\S]*double quotes/);
+  assert.match(buildDiagramPrompt(unit, 'hi', ['no diagram'], '## नोट\nMesh topology'), /Mesh topology/);
 });
 
 test('number check: explanation final number must be the correct option; server arithmetic', () => {
@@ -299,7 +347,7 @@ test('job: admin creates, worker runs, drafts stay hidden until published; avail
   assert.ok(item.body.item.markdown.includes('```mermaid'));
 
   const pub = await call('POST', '/admin/content/publish', { items: [{ kind: 'notes', id: `notes:${L1}:hi` }, ...qs.slice(0, 5).map((d) => ({ kind: 'questions', id: d._id }))] }, sup.token);
-  assert.deepEqual(pub.body, { published: 6 });
+  assert.deepEqual(pub.body, { published: 6, blocked: [] });
   assert.equal(await db.adminAudit.countDocuments({ action: 'content_publish' }), 1);
 
   // English asked, only Hindi published: Hindi served with fallbackLang.
@@ -349,6 +397,62 @@ test('job: admin creates, worker runs, drafts stay hidden until published; avail
   await content.runJobs();
 });
 
+test('diagram rule: no publish without one; admin list, diagram-only fix, published copy waits for approval', async () => {
+  const sup = await register();
+  await provisionSuperAdmin(db, sup.mobile);
+  const student = await register();
+  const ID = { en: `notes:${L2}:en`, hi: `notes:${L2}:hi` };
+  const base = { type: 'notes', nodeId: L2, topicId: 'quant.lcm_hcf', subjectId: 'quant', examIds: ['rrb_ntpc'], updatedAt: new Date(), createdAt: new Date() };
+  await db.topicContent.deleteMany({ _id: { $in: Object.values(ID) } });
+  await db.topicContent.insertMany([
+    { ...base, _id: ID.en, lang: 'en', title: 'Division', status: 'draft', markdown: '## Definition\nDraft text.\n\n## Types\n- a', diagramOk: true },
+    { ...base, _id: ID.hi, lang: 'hi', title: 'भाग विधि', status: 'published', markdown: '## परिभाषा\nपुराना पाठ।\n\n```mermaid\nflowchart TD\nA[Start --> B\n```' },
+  ]);
+  const list = async (status) => (await call('GET', `/admin/content/review?status=${status}&examId=rrb_ntpc&pageSize=100`, undefined, sup.token)).body;
+  const bad = await list('diagram');
+  assert.deepEqual(bad.items.map((i) => [i.id, i.diagram, i.status]).sort(), [[ID.en, 'missing', 'draft'], [ID.hi, 'invalid', 'published']]);
+
+  // Publishing is refused, whatever the stored flag says.
+  const no = await call('POST', '/admin/content/publish', { items: [{ kind: 'notes', id: ID.en }] }, sup.token);
+  assert.deepEqual(no.body, { published: 0, blocked: [{ kind: 'notes', id: ID.en, title: 'Division', diagram: 'missing' }] });
+
+  assert.equal((await call('POST', '/admin/content/diagrams/fix', { all: true }, student.token)).status, 403);
+  const real = content.ai;
+  let notesCalls = 0;
+  content.ai = { ...real, notes: async () => { notesCalls++; throw new Error('the whole note must not be regenerated'); }, diagram: async () => 'still bad' };
+  const failed = await call('POST', '/admin/content/diagrams/fix', { ids: [ID.en] }, sup.token);
+  assert.equal(failed.status, 201);
+  await content.runJobs();
+  assert.equal((await content.getJob(failed.body.job.id)).items[0].status, 'failed');
+  assert.equal((await list('diagram')).total, 2, 'still flagged');
+
+  content.ai.diagram = async () => GOOD_DIAGRAM;
+  const job = await call('POST', '/admin/content/diagrams/fix', { all: true, examId: 'rrb_ntpc' }, sup.token);
+  assert.equal(job.body.job.counts.total, 2);
+  assert.ok(job.body.job.items.every((i) => i.mode === 'diagram'));
+  assert.equal((await call('POST', '/admin/content/diagrams/fix', { all: true }, sup.token)).body.job, null, 'already queued');
+  await content.runJobs();
+  content.ai = real;
+  assert.equal(notesCalls, 0);
+  assert.equal((await list('diagram')).total, 0);
+
+  // Draft: fixed in place. Published: students keep the old text until it is approved.
+  const en = await db.topicContent.findOne({ _id: ID.en });
+  assert.ok(en.status === 'draft' && en.markdown.includes('Draft text.') && en.markdown.includes('```mermaid'));
+  const before = await call('GET', `/content/notes/rrb_ntpc/${L2}?lang=hi`, undefined, student.token);
+  assert.ok(before.body.notes.markdown.includes('A[Start --> B'));
+  const draft = (await list('draft')).items.find((i) => i.id === ID.hi);
+  assert.deepEqual([draft.update, draft.diagram, draft.status], [true, 'ok', 'published']);
+  const detail = await call('GET', `/admin/content/review/notes/${ID.hi}`, undefined, sup.token);
+  assert.ok(detail.body.item.markdown.includes('A["Number"]'));
+  const yes = await call('POST', '/admin/content/publish', { items: [{ kind: 'notes', id: ID.hi }] }, sup.token);
+  assert.deepEqual(yes.body, { published: 1, blocked: [] });
+  const after = (await call('GET', `/content/notes/rrb_ntpc/${L2}?lang=hi`, undefined, student.token)).body.notes.markdown;
+  assert.ok(after.includes('पुराना पाठ।') && after.includes('A["Number"]') && !after.includes('A[Start'));
+  assert.equal((await db.topicContent.findOne({ _id: ID.hi })).proposal, undefined);
+  await db.topicContent.deleteMany({ _id: { $in: Object.values(ID) } });
+});
+
 test('job: daily quota pauses the job until the next IST day; resume continues', async () => {
   const c = new ContentGenerator({ db, bank, ai: fakeAi({ quotaAfter: 1 }), config: { concurrency: 1 }, log: { warn() {}, error() {} } });
   const job = await c.createJob({ examId: 'rrb_ntpc', nodeIds: ['rm.number_system'], types: ['revision'], langs: ['en', 'hi'], skipExisting: false });
@@ -373,7 +477,11 @@ test('library saved: idempotent save, list by kind, delete own only', async () =
   const s2 = await call('POST', '/library/saved', item, a.token);
   assert.equal(s1.status, 201);
   assert.equal(s1.body.item.id, s2.body.item.id);
-  assert.equal((await call('GET', '/library/saved?kind=notes', undefined, a.token)).body.items.length, 1);
+  const [row] = (await call('GET', '/library/saved?kind=notes', undefined, a.token)).body.items;
+  assert.deepEqual([row.examName, row.subjectId, row.scope], ['RRB NTPC', 'quant', 'topic'], 'names for the Library filters');
+  const node = await call('POST', '/library/saved', { ...item, refId: 'n1', nodeId: L1 }, a.token);
+  assert.deepEqual([node.body.item.subjectId, node.body.item.scope], ['quant', 'node']);
+  await call('DELETE', `/library/saved/${node.body.item.id}`, undefined, a.token);
   assert.equal((await call('GET', '/library/saved?kind=test', undefined, a.token)).body.items.length, 0);
   assert.equal((await call('DELETE', `/library/saved/${s1.body.item.id}`, undefined, b.token)).status, 404);
   assert.equal((await call('DELETE', `/library/saved/${s1.body.item.id}`, undefined, a.token)).status, 204);

@@ -4,6 +4,7 @@
 // Read from where each activity is already stored:
 //   practice + mock → `sessions` (+ `results` when submitted)
 //   notes           → `study_notes` (createdAt, and lastOpenedAt on every open)
+//                     + `notes_read` (published notes marked read: readAt)
 //   revision        → `revision_progress` (viewedAt / revisedAt)
 // Nothing here writes; the stores record the small extra fields
 // (practice `progress`, note `lastOpenedAt`) on their own routes.
@@ -106,6 +107,23 @@ function fromNote(n) {
   };
 }
 
+function fromNotesRead(r) {
+  // Concept-tree nodes open with ?scope=node (flat topics need none).
+  const scope = r.scope === 'topic' ? null : 'node';
+  return {
+    key: `notesRead:${r.examId}:${r.nodeId}`,
+    type: 'notes',
+    examId: r.examId,
+    examName: r.examName ?? r.examId,
+    subjectName: r.subjectName ?? null,
+    title: r.titleEn ?? r.nodeId,
+    titleHi: r.titleHi ?? null,
+    status: { state: 'done', kind: 'read' },
+    at: new Date(r.readAt),
+    link: `/notes/${enc(r.examId)}/${enc(r.nodeId)}${qs({ scope, subject: r.subjectId })}`,
+  };
+}
+
 function fromRevision(r) {
   return {
     key: `revision:${r.examId}:${r.itemId}`,
@@ -125,8 +143,8 @@ function fromRevision(r) {
  * Latest [limit] activities of [userId], newest first; the newest one per
  * topic / test only. Each source is optional (a missing collection = none).
  */
-export async function recentActivity({ sessions, results, studyNotes, revisionProgress }, userId, limit = RECENT_LIMIT) {
-  const [rows, notes, revisions] = await Promise.all([
+export async function recentActivity({ sessions, results, studyNotes, revisionProgress, notesRead }, userId, limit = RECENT_LIMIT) {
+  const [rows, notes, revisions, reads] = await Promise.all([
     sessions
       ? sessions
           // Learn-mode sessions have their own screens; previews are never saved work.
@@ -142,6 +160,7 @@ export async function recentActivity({ sessions, results, studyNotes, revisionPr
         ]).then(([a, b]) => [...a, ...b])
       : [],
     revisionProgress ? revisionProgress.find({ userId }).sort({ viewedAt: -1 }).limit(SCAN).toArray() : [],
+    notesRead ? notesRead.find({ userId }).sort({ readAt: -1 }).limit(SCAN).toArray() : [],
   ]);
 
   const done = rows.length && results
@@ -152,6 +171,7 @@ export async function recentActivity({ sessions, results, studyNotes, revisionPr
     ...rows.filter((s) => s.questions?.length).map((s) => (s.mock ? fromMock(s, done.get(s._id)) : fromPractice(s, done.get(s._id)))),
     ...notes.map(fromNote),
     ...revisions.map(fromRevision),
+    ...reads.map(fromNotesRead),
   ].filter(Boolean);
 
   items.sort((a, b) => b.at - a.at);
@@ -171,17 +191,17 @@ export async function recentActivity({ sessions, results, studyNotes, revisionPr
  * Same records as recentActivity (notes, revision progress, practice / mock
  * sessions + results). [ids]: every syllabus id of the subject (tree nodes and
  * flat chapter topics). Returns { [id]: { notes?, revision?, practice?, mock? } }:
- *   notes    { read: true, at }                    — a saved note exists for it
+ *   notes    { read: true, at }                    — a saved note exists, or the published notes were marked read
  *   revision { viewed: true, revised, at }         — Quick Revision opened (chapter ids)
  *   practice { attempts, bestCorrect, bestTotal, at } — submitted sets (target = id)
- *   mock     { attempts, lastScore, lastMax, at }  — chapter tests (chapter ids)
+ *   mock     { attempts, lastScore, lastMax, bestScore, bestMax, at } — chapter tests (chapter ids)
  */
-export async function topicStatus({ sessions, results, studyNotes, revisionProgress }, userId, examId, ids) {
+export async function topicStatus({ sessions, results, studyNotes, revisionProgress, notesRead }, userId, examId, ids) {
   const out = {};
   const put = (id, k, v) => { (out[id] ??= {})[k] = v; };
   if (!ids.length) return out;
 
-  const [notes, revisions, sets] = await Promise.all([
+  const [notes, revisions, sets, reads] = await Promise.all([
     studyNotes
       ? studyNotes.aggregate([
           { $match: { userId, examId, topicId: { $in: ids } } },
@@ -200,9 +220,16 @@ export async function topicStatus({ sessions, results, studyNotes, revisionProgr
           )
           .toArray()
       : [],
+    notesRead ? notesRead.find({ userId, examId, nodeId: { $in: ids } }, { projection: { nodeId: 1, readAt: 1 } }).toArray() : [],
   ]);
 
   for (const n of notes) put(n._id, 'notes', { read: true, at: new Date(time(n.created, n.opened)).toISOString() });
+  // Published notes marked read (scrolled to the end, Next, or "Mark as read").
+  for (const r of reads) {
+    const prev = out[r.nodeId]?.notes;
+    const at = new Date(r.readAt).toISOString();
+    if (!prev || prev.at < at) put(r.nodeId, 'notes', { read: true, at });
+  }
   for (const r of revisions) {
     const prev = out[r.itemId]?.revision;
     if (!prev || prev.at < r.viewedAt.toISOString()) put(r.itemId, 'revision', { viewed: true, revised: Boolean(r.revised) || Boolean(prev?.revised), at: new Date(r.viewedAt).toISOString() });
@@ -221,7 +248,14 @@ export async function topicStatus({ sessions, results, studyNotes, revisionProgr
       for (const id of s.topicIds ?? []) {
         if (!ids.includes(id)) continue;
         const m = out[id]?.mock;
-        put(id, 'mock', { attempts: (m?.attempts ?? 0) + 1, lastScore: round2(r.score ?? 0), lastMax: round2(r.maxScore ?? 0), at });
+        const lastScore = round2(r.score ?? 0);
+        const lastMax = round2(r.maxScore ?? 0);
+        // Tests may differ in size: the best is the highest share of the marks.
+        const better = !m || lastScore / (lastMax || 1) > m.bestScore / (m.bestMax || 1);
+        put(id, 'mock', {
+          attempts: (m?.attempts ?? 0) + 1, lastScore, lastMax,
+          bestScore: better ? lastScore : m.bestScore, bestMax: better ? lastMax : m.bestMax, at,
+        });
       }
     } else {
       const id = s.target?.id ?? s.topicIds[0];

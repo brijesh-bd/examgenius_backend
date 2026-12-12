@@ -145,17 +145,25 @@ test('shortfall bigger than MOCK_AI_TOPUP_MAX: the AI writes at most the cap', a
   assert.equal(r.body.questions.length, 12, 'the test uses what is available (acceptAvailable)');
 });
 
-test('AI down: the test is still built from stored questions (repeats allowed), exactly as before', async () => {
-  // Student 1 has now seen chapter 0's questions: for them the AI would be asked, and fails.
+test('another attempt: seen questions are used again without asking the AI', async () => {
   const token = await register('9123400004');
-  const first = await call('POST', '/mock/start', chapterMock(quant.topics[0].id), token);
-  assert.equal(first.status, 201);
+  assert.equal((await call('POST', '/mock/start', chapterMock(quant.topics[0].id), token)).status, 201);
+  ai.calls.length = 0;
+  const again = await call('POST', '/mock/start', chapterMock(quant.topics[0].id), token);
+  assert.equal(again.status, 201, JSON.stringify(again.body));
+  assert.equal(again.body.questions.length, 10);
+  assert.deepEqual(again.body.practiceAgain, { repeats: 10, unseen: 0 });
+  assert.equal(ai.calls.length, 0);
+});
+
+test('AI down: the test is still built from the stored questions', async () => {
+  const token = await register('9123400006');
   ai.fail = true;
   ai.calls.length = 0;
   try {
-    const again = await call('POST', '/mock/start', chapterMock(quant.topics[0].id), token);
-    assert.equal(again.status, 201, JSON.stringify(again.body));
-    assert.equal(again.body.questions.length, 10, 'seen questions are reused');
+    const r = await call('POST', '/mock/start', chapterMock(quant.topics[0].id, { count: 20, acceptAvailable: true }), token);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.body.questions.length, 10);
     assert.ok(ai.calls.length > 0, 'the AI was tried');
     assert.ok(logs.some((l) => l.event === 'mock_ai_topup' && l.outcome === 'error'));
   } finally {

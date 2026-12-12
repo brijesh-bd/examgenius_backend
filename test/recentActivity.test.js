@@ -232,7 +232,7 @@ test('topic status: one call gives notes / revision / practice / test status of 
   assert.equal(leafStatus.notes.read, true);
   assert.deepEqual({ ...leafStatus.practice, at: undefined }, { attempts: 2, bestCorrect: 8, bestTotal: 10, at: undefined });
   assert.equal(r.body.statuses[chapter].revision.viewed, true);
-  assert.deepEqual({ ...r.body.statuses[chapter].mock, at: undefined }, { attempts: 1, lastScore: 0.75, lastMax: 4, at: undefined });
+  assert.deepEqual({ ...r.body.statuses[chapter].mock, at: undefined }, { attempts: 1, lastScore: 0.75, lastMax: 4, bestScore: 0.75, bestMax: 4, at: undefined });
 
   // Another student sees none of it; unknown subject → 404.
   const other = await register('9000000008');

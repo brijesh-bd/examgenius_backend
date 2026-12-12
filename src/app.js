@@ -39,6 +39,8 @@ import { buildExamTree, walkTree } from './services/syllabusTree.js';
 import { findManifest, manifestReport } from './data/manifests/index.js';
 import { MODE_GUIDE, blocksFor, templateFor } from './data/contentTemplates.js';
 import { LimitError } from './services/subscription.js';
+import { isNodeFree, subjectOfNode } from './services/freeAccess.js';
+import { NotesReadStore } from './services/notesReadStore.js';
 import { examStages, examsForTopic } from './services/bankPools.js';
 import { registerLearnRoutes } from './services/learnPractice.js';
 import { examCatalog } from './data/examCatalog.js';
@@ -105,6 +107,8 @@ export function createApp({
   pools = null,
   questionHistory = null,
   revisionStore = null,
+  // Published notes read by the student (`notes_read`); defaults to adminDb.notesRead.
+  notesRead = null,
   revisionGenerator = null,
   // Tests only: { leasePollMs, leaseWaitMs } for the Quick Revision generation lease.
   revisionLease = null,
@@ -154,6 +158,8 @@ export function createApp({
   }
 
   const api = express.Router();
+  const readCol = notesRead ?? adminDb?.notesRead ?? null;
+  const notesReadStore = readCol ? new NotesReadStore(readCol) : null;
   app.use('/api/v1', api);
 
   // ── Health ────────────────────────────────────────────────────────────────
@@ -228,6 +234,42 @@ export function createApp({
     next();
   };
 
+  /** Public routes that also show per-user data (locked chapters): the user when logged in, else null. */
+  const optionalUser = async (req, _res, next) => {
+    const header = req.get('authorization') ?? '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+    req.user = null;
+    if (token) {
+      try {
+        const { sub } = jwt.verify(token, config.jwtSecret);
+        req.user = await users.findById(sub);
+      } catch {
+        req.user = null;
+      }
+    }
+    next();
+  };
+
+  /**
+   * Free / Pro flags of syllabus rows for this viewer: free = in a free chapter
+   * of its subject (services/freeAccess.js); locked = not free and the viewer
+   * is not Pro (logged out = Free). No chapter limit configured: neither.
+   */
+  const accessFlags = (user, examId, subjectId) => {
+    const perSubject = (subscription?.cfg ?? config.plans)?.free?.freeChaptersPerSubject ?? null;
+    const pro = Boolean(user && subscription?.isPro(user));
+    return (id) => {
+      if (perSubject == null) return { free: false, locked: false };
+      const free = isNodeFree(examId, subjectId, id, perSubject);
+      return { free, locked: !free && !pro };
+    };
+  };
+  const markTree = (flags) => (n) => ({
+    ...n,
+    ...flags(n.nodeId),
+    ...(Array.isArray(n.children) ? { children: n.children.map(markTree(flags)) } : {}),
+  });
+
   // isAdmin also covers config.adminUserIds (the app shows admin tools from it).
   api.get('/auth/me', requireAuth, (req, res) => res.json({ user: publicUser(req.user) }));
 
@@ -258,10 +300,16 @@ export function createApp({
     res.json(pattern);
   });
 
-  api.get('/exams/:examId/syllabus', (req, res) => {
+  api.get('/exams/:examId/syllabus', optionalUser, (req, res) => {
     const syllabus = getSyllabus(req.params.examId);
     if (!syllabus) throw httpError(404, 'Syllabus not found');
-    res.json(syllabus);
+    // Learning screens: hide subjects superseded by pk chapters (as /syllabus/:examId/subjects does).
+    const examId = findExam(req.params.examId)?.id ?? req.params.examId;
+    const subjects = (syllabus.subjects ?? []).filter((s) => !subjectSuperseded(examId, s.id)).map((s) => {
+      const flags = accessFlags(req.user, examId, s.id);
+      return { ...s, topics: s.topics.map((t) => ({ ...t, ...flags(t.id) })) };
+    });
+    res.json({ ...syllabus, subjects });
   });
 
   // ── Hierarchical syllabus (any subject with a concept tree) ───────────────
@@ -322,7 +370,7 @@ export function createApp({
     const { nodeId, scope } = z.object({ nodeId: NodeIdParam.optional(), scope: z.enum(['learn', 'practice']).optional() }).parse(req.query);
     const nodes = tree.tree(exam.id, nodeId ?? null, { includeSuperseded: scope === 'practice' });
     if (!nodes) throw httpError(404, 'Node not found in this exam');
-    res.json({ ...treeBase(exam, tree), nodes });
+    res.json({ ...treeBase(exam, tree), nodes: nodes.map(markTree(accessFlags(req.user, exam.id, tree.subjectId))) });
   };
   const sendChildren = (req, res, examId, subjectId) => {
     const { exam, tree } = subjectId === RAILWAY_MATH ? railwayMathOf(examId) : treeOf(examId, SubjectParam.parse(subjectId));
@@ -331,7 +379,7 @@ export function createApp({
     res.json({
       ...treeBase(exam, tree),
       nodeId,
-      children: tree.childIds(exam.id, nodeId).map((id) => tree.publicNode(exam.id, tree.getNode(id))),
+      children: tree.childIds(exam.id, nodeId).map((id) => markTree(accessFlags(req.user, exam.id, tree.subjectId))(tree.publicNode(exam.id, tree.getNode(id)))),
     });
   };
   const sendSearch = (req, res, examId, subjectId) => {
@@ -358,12 +406,13 @@ export function createApp({
         .map((e) => ({ ...e, subjectId: 'quant', chapterCount: syllabusFor(e.id, 'quant').chapters(e.id).length })),
     });
   });
-  api.get('/syllabus/railway/:examId/math', (req, res) => {
+  api.get('/syllabus/railway/:examId/math', optionalUser, (req, res) => {
     const { exam, tree } = railwayMathOf(req.params.examId);
-    res.json({ ...treeBase(exam, tree), chapters: tree.chapters(exam.id).map((n) => tree.publicNode(exam.id, n)) });
+    const flags = accessFlags(req.user, exam.id, tree.subjectId);
+    res.json({ ...treeBase(exam, tree), chapters: tree.chapters(exam.id).map((n) => ({ ...tree.publicNode(exam.id, n), ...flags(n.nodeId) })) });
   });
-  api.get('/syllabus/railway/:examId/math/nodes/:nodeId/children', (req, res) => sendChildren(req, res, req.params.examId, RAILWAY_MATH));
-  api.get('/syllabus/railway/:examId/math/tree', (req, res) => sendTree(req, res, req.params.examId, RAILWAY_MATH));
+  api.get('/syllabus/railway/:examId/math/nodes/:nodeId/children', optionalUser, (req, res) => sendChildren(req, res, req.params.examId, RAILWAY_MATH));
+  api.get('/syllabus/railway/:examId/math/tree', optionalUser, (req, res) => sendTree(req, res, req.params.examId, RAILWAY_MATH));
   api.get('/syllabus/railway/:examId/math/search', (req, res) => sendSearch(req, res, req.params.examId, RAILWAY_MATH));
   api.post('/syllabus/railway/:examId/math/resolve', (req, res) => sendResolve(req, res, req.params.examId, RAILWAY_MATH));
   api.get('/syllabus/railway/:examId/math/applicability', (req, res) => {
@@ -386,8 +435,8 @@ export function createApp({
   });
 
   // Generic paths (declared after the railway aliases so "railway" is not an exam id).
-  api.get('/syllabus/:examId/:subjectId/tree', (req, res) => sendTree(req, res, req.params.examId, req.params.subjectId));
-  api.get('/syllabus/:examId/:subjectId/nodes/:nodeId/children', (req, res) =>
+  api.get('/syllabus/:examId/:subjectId/tree', optionalUser, (req, res) => sendTree(req, res, req.params.examId, req.params.subjectId));
+  api.get('/syllabus/:examId/:subjectId/nodes/:nodeId/children', optionalUser, (req, res) =>
     sendChildren(req, res, req.params.examId, req.params.subjectId),
   );
   api.get('/syllabus/:examId/:subjectId/search', (req, res) => sendSearch(req, res, req.params.examId, req.params.subjectId));
@@ -565,27 +614,6 @@ export function createApp({
     });
   }
 
-  /** Can this student switch to an AI set right now (for the 409 offer)? */
-  async function aiAlternative(user) {
-    const s = await subscription.status(user);
-    const included = s.limits.aiSetsPerDay !== 0;
-    return {
-      aiIncluded: included,
-      aiRemainingToday: s.remainingToday.aiSets,
-      setsRemainingToday: s.remainingToday.sets,
-      aiAvailableNow: included && s.remainingToday.aiSets !== 0 && s.remainingToday.sets !== 0,
-    };
-  }
-
-  function bankInsufficient(available, requested, alternative) {
-    const err = httpError(
-      409,
-      `Only ${available} stored question${available === 1 ? '' : 's'} match your selection (you asked for ${requested}).`,
-      'BANK_INSUFFICIENT',
-    );
-    return Object.assign(err, { details: { available, requested, ...alternative } });
-  }
-
   // How many stored questions match (checked before starting a bank set).
   api.get('/questions/bank/availability', requireAuth, async (req, res) => {
     const q = z
@@ -663,6 +691,10 @@ export function createApp({
     const topicIds = topics.map((t) => t.id);
     const conceptIds = scope ? topics.flatMap((t) => t.concepts.map((c) => c.nodeId)) : null;
     const inheritedNodeIds = scope ? scope.inheritedNodeIds : [];
+    // Free plan: only the free chapter(s) of each subject (PRO_REQUIRED).
+    // Quick mode (mixed daily set) stays open to everyone.
+    if (scoped) subscription.assertOpen(req.user, exam.id, body.selectedNodeIds, body.subjectId ?? null);
+    else if (body.mode !== 'quick') subscription.assertOpen(req.user, exam.id, topicIds);
     // Plan rules first (set size, AI included) — before any bank lookup.
     subscription.assertAllowed(req.user, { count: body.count, source });
 
@@ -687,7 +719,7 @@ export function createApp({
         done();
       });
     }
-    // Retried request (network drop, double tap): same set, no new quota used.
+    // Retried request (network drop, double tap): the same set.
     const earlier = await replay();
     if (earlier) return res.status(201).json(toPublicSession(earlier));
 
@@ -717,9 +749,6 @@ export function createApp({
     }
     body.count = Math.min(body.count, usable);
 
-    // Plan check + atomic reservation (daily sets, questions, set size).
-    const reservation = await timer.step('reserve', () => subscription.reserveGeneration(req.user, { count: body.count, source }));
-
     let questions;
     const isPreview = false;
     const aiCount = 0;
@@ -732,7 +761,6 @@ export function createApp({
       bankCount = questions.length;
     } catch (err) {
       logSet({ outcome: 'error', code: err.code ?? null });
-      await subscription.release(reservation);
       throw err;
     }
     // Language rule: a test is entirely in the student's language (language
@@ -742,15 +770,6 @@ export function createApp({
       console.warn(`[language] dropped ${wrongLang.length} question(s) not in ${language}`);
       questions = questions.filter((q) => !wrongLang.includes(q));
     }
-    // AI quota counts only questions the AI actually wrote (stored top-ups are free).
-    const unusedQuestions = body.count - questions.length;
-    if (questions.length === 0) {
-      await subscription.release(reservation);
-    } else if (unusedQuestions > 0) {
-      // AI produced fewer valid questions: the set counts, unused questions are refunded.
-      await subscription.release(reservation, { unusedQuestions, refundSet: false });
-    }
-
     const index = topicIndex(exam.id);
     const byId = new Map(topics.map((t) => [t.id, t]));
     // Quick sets list only the topics that actually appear in the set.
@@ -802,7 +821,6 @@ export function createApp({
       });
       if (!created) {
         // A parallel duplicate request won the race: answer with its test.
-        await subscription.release(reservation);
         const s = await practice.findSession(req.user._id, set.sessionId);
         return res.status(201).json(toPublicSession(s));
       }
@@ -823,6 +841,8 @@ export function createApp({
         },
       });
     }
+
+    if (setId) await subscription.recordSet(req.user, { count: questions.length });
 
     // Served = seen (no repeats until the student has seen the whole pool).
     if (questionHistory && !isPreview) await questionHistory.markServed(req.user._id, exam.id, session.questions);
@@ -907,16 +927,39 @@ export function createApp({
     }
     const ids = [...new Set([...subject.topics.map((t) => t.id), ...Object.keys(chapterOf)])];
     const statuses = await topicStatus(
-      { sessions: practice.sessions, results: practice.results, studyNotes: notes?.notes, revisionProgress: revisionStore?.progress },
+      { sessions: practice.sessions, results: practice.results, studyNotes: notes?.notes, revisionProgress: revisionStore?.progress, notesRead: readCol },
       req.user._id, exam.id, ids,
     );
     res.json({ examId: exam.id, subjectId: subject.id, chapterOf, statuses });
   });
 
+  // ── Published notes read ("✓ Read" on the exam page) ──────────────────────
+  // Idempotent: marking twice keeps the first readAt. Unknown ids → 404; a
+  // chapter the student cannot open (Free plan) is not marked (PRO_REQUIRED).
+  const ReadBody = z.object({ examId: z.string().max(60), nodeId: z.string().min(1).max(200) });
+  const readBody = (req) => {
+    const b = ReadBody.parse(req.body);
+    const exam = findExam(b.examId);
+    if (!exam) throw httpError(404, 'Unknown exam');
+    if (!subjectOfNode(exam.id, b.nodeId)) throw httpError(404, 'This topic is not in the exam syllabus');
+    return { examId: exam.id, nodeId: b.nodeId };
+  };
+  api.post('/content/notes/read', requireAuth, async (req, res) => {
+    if (!notesReadStore) throw httpError(503, 'Reading progress is not available');
+    const b = readBody(req);
+    subscription?.assertOpen(req.user, b.examId, [b.nodeId]);
+    res.json({ examId: b.examId, nodeId: b.nodeId, ...(await notesReadStore.markRead(req.user._id, b.examId, b.nodeId)) });
+  });
+  api.delete('/content/notes/read', requireAuth, async (req, res) => {
+    if (!notesReadStore) throw httpError(503, 'Reading progress is not available');
+    const b = readBody(req);
+    res.json({ examId: b.examId, nodeId: b.nodeId, ...(await notesReadStore.unmark(req.user._id, b.examId, b.nodeId)) });
+  });
+
   // Home → Recent activity: latest 4 notes / practice / mock / revision, newest first.
   api.get('/me/recent-activity', requireAuth, async (req, res) => {
     const items = await recentActivity(
-      { sessions: practice.sessions, results: practice.results, studyNotes: notes?.notes, revisionProgress: revisionStore?.progress },
+      { sessions: practice.sessions, results: practice.results, studyNotes: notes?.notes, revisionProgress: revisionStore?.progress, notesRead: readCol },
       req.user._id,
     );
     res.json({ items });
@@ -950,6 +993,7 @@ export function createApp({
     if (!result) throw httpError(404, 'Result not found');
     const original = await practice.findSession(req.user._id, result.sessionId);
     if (!original) throw httpError(404, 'Original test not found');
+    subscription.assertOpen(req.user, original.examId, original.topicIds ?? [], null, { knownOnly: true });
 
     const ids = new Set(body.questionIds);
     const questions = original.questions
@@ -1085,7 +1129,14 @@ export function createApp({
         throw httpError(409, 'This mock test is not available any more.', 'PAPER_UNAVAILABLE');
       }
     }
-    const session = await practice.createSession({
+    // Free plan: a full-length retake uses the account's free full-length test;
+    // other sets only open when their chapters are free.
+    const fullRetake = set.kind === 'mock' && set.mock?.kind === 'full';
+    if (!fullRetake) subscription.assertOpen(req.user, set.examId, (set.topics ?? []).map((t) => t.id).filter(Boolean), null, { knownOnly: true });
+    const fullReservation = fullRetake ? await subscription.reserveFullMock(req.user) : null;
+    let session;
+    try {
+      session = await practice.createSession({
       setId: set._id,
       userId: req.user._id,
       exam: { id: set.examId, name: set.examName },
@@ -1097,7 +1148,11 @@ export function createApp({
       questions: set.questions,
       // Mock retake: same pattern, marking and time limit.
       ...(set.kind === 'mock' ? { mock: set.mock, timeLimitSeconds: set.timeLimitSeconds, questionSource: 'bank' } : {}),
-    });
+      });
+    } catch (err) {
+      await subscription.releaseFullMock(fullReservation);
+      throw err;
+    }
     res.status(201).json(toPublicSession(session));
   });
 
@@ -1385,6 +1440,7 @@ export function createApp({
   api.get('/notes/:id', requireAuth, async (req, res) => {
     const note = await notes.find(req.user._id, req.params.id);
     if (!note) throw httpError(404, 'Note not found');
+    subscription.assertOpen(req.user, note.examId, [note.topicId].filter(Boolean), null, { knownOnly: true });
     await notes.markOpened(req.user._id, note._id);
     res.json(toPublicNote(note));
   });
@@ -1412,13 +1468,13 @@ export function createApp({
   const adminIds = new Set(config.adminUserIds ?? []);
   const isAdmin = (user) => accessOf(user, adminIds).role !== 'user';
   if (adminDb) registerAdminRoutes(api, { requireAuth, httpError, db: adminDb, adminIds });
-  if (adminDb && content) registerContentRoutes(api, { requireAuth, httpError, adminIds, content, db: adminDb });
+  if (adminDb && content) registerContentRoutes(api, { requireAuth, httpError, adminIds, content, db: adminDb, subscription });
   if (adminDb && paperBank) registerPaperRoutes(api, { requireAuth, httpError, adminIds, papers: paperBank, sessions: adminDb.sessions, results: adminDb.results });
 
   // Universal mock tests + shared-bank moderation (src/services/mockTests.js).
   if (questionReports) {
     if (questionHistory) {
-      registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol: bank.bank, practice, history: questionHistory, toPublicSession, weak: config.practice?.weak });
+      registerLearnRoutes(api, { requireAuth, httpError, bank, bankCol: bank.bank, practice, history: questionHistory, toPublicSession, weak: config.practice?.weak, subscription });
     }
     /**
      * Mock tests short of NEW approved questions: the AI writes the missing
@@ -1440,6 +1496,7 @@ export function createApp({
     };
     registerMockRoutes(api, {
       requireAuth, httpError, isAdmin, bank, practice, library, reports: questionReports, config, subscription, now: mockNow, analyzer: mockAnalyzer, papers: paperBank,
+      history: questionHistory,
       aiTopUp: questionGenerator && !(questionGenerator instanceof SampleQuestionGenerator) ? mockTopUp : null,
       timingLog,
     });
@@ -1447,7 +1504,7 @@ export function createApp({
   // Quick Revision (src/services/revisionRoutes.js): shared, validated revision per chapter.
   if (revisionStore && revisionGenerator) {
     // sectionJobs = cross-instance generation lease (one AI call per chapter copy even with several servers).
-    registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, store: revisionStore, generator: revisionGenerator, notesQuota, categoryIds, jobs: sectionJobs ?? null, timingLog, ...(revisionLease ?? {}) });
+    registerRevisionRoutes(api, { requireAuth, httpError, isAdmin, store: revisionStore, generator: revisionGenerator, notesQuota, categoryIds, jobs: sectionJobs ?? null, timingLog, subscription, ...(revisionLease ?? {}) });
   }
   // Admin Syllabus Audit (read-only; never part of the student syllabus).
   registerSyllabusAuditRoutes(api, { requireAuth, httpError, isAdmin });
@@ -2039,11 +2096,6 @@ export function createApp({
     res.json(await subscription.status(req.user));
   });
 
-  api.post('/subscription/trial', requireAuth, async (req, res) => {
-    const user = await subscription.startTrial(req.user);
-    if (!user) throw httpError(409, 'Free trial already used');
-    res.json(await subscription.status(user));
-  });
 
   // ── Errors ────────────────────────────────────────────────────────────────
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));

@@ -16,7 +16,7 @@ import { BANK_AWARENESS, BANK_COMPUTER, BANK_ENGLISH_CHAPTERS, BANK_HINDI, BANK_
 import { PROFESSIONAL_IT, PROFESSIONAL_IT_PRIORITY, PROFESSIONAL_IT_RETIRED, PROFESSIONAL_IT_TEST_DEFAULTS } from './professionalIt.js';
 import { COMPUTER_NETWORKS, CN_CROSS_LINKS, CN_LEGACY } from './computerNetworks.js';
 import { BIOLOGY, CHEMISTRY, GS_CROSS_LINKS, GS_MAP, GS_RETAINED, PHYSICS } from './scienceSubjects.js';
-import { IT_LEGACY, IT_SUBJECTS } from './itSubjects.js';
+import { DS_LEGACY, IT_LEGACY, IT_SUBJECTS } from './itSubjects.js';
 import { STATISTICS_ADDITIONS } from './statisticsAdditions.js';
 import { BANK_EXAM_SYLLABUS, BANK_PATTERNS, BANK_SCHEMES, BANK_SOURCES, examPattern } from './bankExams.js';
 
@@ -224,7 +224,7 @@ function resolveGsLegacy() {
   return out;
 }
 const GS_LEGACY = resolveGsLegacy();
-const LEGACY = new Map([...Object.entries(CN_LEGACY), ...GS_LEGACY, ...Object.entries(IT_LEGACY)]);
+const LEGACY = new Map([...Object.entries(CN_LEGACY), ...GS_LEGACY, ...Object.entries(IT_LEGACY), ...Object.entries(DS_LEGACY)]);
 const CROSS = { ...CN_CROSS_LINKS, ...GS_CROSS_LINKS };
 
 /**
