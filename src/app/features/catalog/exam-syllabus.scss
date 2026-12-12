@@ -1,0 +1,307 @@
+@use '../../../styles/breakpoints' as bp;
+
+// Wider than other pages (global .page = 1200px), like Home: room for the
+// syllabus list and the notes / revision reader side by side.
+.page { max-width: 1440px; }
+
+.title { margin: 0; font-size: var(--fs-3xl); }
+
+.stack { display: flex; flex-direction: column; gap: var(--space-3); }
+.chips-skel { display: flex; gap: var(--space-2); overflow: hidden; }
+
+// Subject chips: one scrollable row on mobile, wrapping on larger screens.
+.chips {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0 calc(-1 * var(--space-4));
+  padding: var(--space-1) var(--space-4);
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+
+  &::-webkit-scrollbar { display: none; }
+
+  @include bp.md { flex-wrap: wrap; margin: 0; padding: 0; overflow: visible; }
+}
+
+.chip {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--color-text-muted);
+  text-decoration: none;
+  white-space: nowrap;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  scroll-snap-align: start;
+
+  &:hover { color: var(--color-text); border-color: var(--color-border-strong); }
+
+  &.active {
+    color: var(--color-primary);
+    background: var(--color-primary-soft);
+    border-color: var(--color-primary);
+  }
+}
+
+.subject { display: flex; flex-direction: column; gap: var(--space-4); }
+
+.hint {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--color-text-muted);
+
+  ui-icon { color: var(--color-primary); margin-top: 3px; }
+}
+
+
+.head { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); text-align: center; }
+
+// Back arrow | centred exam name | spacer of the same width (keeps the name centred).
+.head-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+}
+
+.back {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: var(--color-text);
+  cursor: pointer;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+
+  &:hover { color: var(--color-primary); border-color: var(--color-primary); }
+  &:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+}
+
+.pattern {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-1) var(--space-2);
+  align-items: center;
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--color-text-muted);
+
+  ui-icon { color: var(--color-primary); }
+}
+
+.stages { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }
+
+.stage, .count {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--color-text-muted);
+  text-decoration: none;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  cursor: pointer;
+
+  &.active { color: var(--color-primary); background: var(--color-primary-soft); border-color: var(--color-primary); }
+}
+
+.count { min-width: 44px; min-height: 44px; justify-content: center; }
+
+// Four tabs: one scrollable strip on mobile.
+.tabs {
+  display: flex;
+  gap: var(--space-1);
+  margin: 0 calc(-1 * var(--space-4));
+  padding: 0 var(--space-4);
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--color-border);
+
+  &::-webkit-scrollbar { display: none; }
+
+  @include bp.md { justify-content: center; margin: 0; padding: 0; }
+}
+
+.tab {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 var(--space-4);
+  font-weight: 600;
+  color: var(--color-text-muted);
+  text-decoration: none;
+  white-space: nowrap;
+  border-bottom: 3px solid transparent;
+  margin-bottom: -1px;
+
+  &:hover { color: var(--color-text); }
+  &.active { color: var(--color-primary); border-bottom-color: var(--color-primary); }
+}
+
+.tab-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  align-items: center;
+  justify-content: space-between;
+
+  &:empty { display: none; }
+}
+
+.counts { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.counts-label { font-size: var(--fs-sm); color: var(--color-text-muted); }
+
+.lib {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 44px;
+  margin-inline-start: auto;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--color-primary);
+  text-decoration: none;
+}
+
+.fulls { display: grid; gap: var(--space-3); }
+
+.full {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  background: linear-gradient(135deg, var(--color-primary-soft), var(--color-surface) 75%);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+.full-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 48px;
+  height: 48px;
+  color: var(--color-primary);
+  background: var(--color-surface);
+  border-radius: var(--radius-md);
+}
+
+.full-text {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  min-width: 0;
+
+  strong { font-size: var(--fs-lg); }
+  span { font-size: var(--fs-sm); color: var(--color-text-muted); }
+}
+
+.soon {
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--color-warning-ink);
+  background: var(--color-warning-soft);
+  border-radius: var(--radius-full);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 var(--space-5);
+  font-weight: 600;
+  text-decoration: none;
+  border-radius: var(--radius-md);
+
+  &.primary { color: var(--color-on-primary); background: var(--color-primary); }
+  &.primary:hover { background: var(--color-primary-hover); }
+}
+
+.progress { display: flex; flex-direction: column; gap: var(--space-2); }
+.progress-text { font-size: var(--fs-sm); color: var(--color-text-muted); }
+
+.bar {
+  display: block;
+  height: 8px;
+  overflow: hidden;
+  background: var(--color-border);
+  border-radius: var(--radius-full);
+}
+
+.fill {
+  display: block;
+  height: 100%;
+  background: var(--color-success);
+  border-radius: inherit;
+  transition: width 250ms ease-out;
+}
+
+// Notes / Quick Revision (md+): syllabus list | reader pane.
+.reader-layout.split {
+  display: grid;
+  grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+
+  @include bp.lg { grid-template-columns: minmax(340px, 420px) minmax(0, 1fr); }
+}
+
+.reader-list { min-width: 0; }
+
+// Stays in view while the list scrolls; scrolls on its own when the notes are long.
+.reader-pane {
+  position: sticky;
+  top: calc(64px + var(--space-4));
+  max-height: calc(100dvh - 64px - var(--space-8));
+  overflow-y: auto;
+  padding: var(--space-5) var(--space-6);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  overscroll-behavior: contain;
+}
+
+.reader-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-12, 3rem) var(--space-4);
+  text-align: center;
+  color: var(--color-text-muted);
+
+  strong { font-size: var(--fs-lg); color: var(--color-text); }
+}
+
+.reader-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin-bottom: var(--space-2);
+  color: var(--color-primary);
+  background: var(--color-primary-soft);
+  border-radius: var(--radius-full);
+}
